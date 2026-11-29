@@ -64,3 +64,4 @@ test_*.wav
 scratch_*.mp3
 scratch_*.wav
 frame_*.jpg
+Data/
