@@ -1,0 +1,8 @@
+# Chặn tuyệt đối đẩy file .env chứa thông tin nhạy cảm (Database, Port, Password, Secret Keys) lên Git
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+*.log
+.payos-pending-orders.json

@@ -1,0 +1,9 @@
+# Chặn tuyệt đối đẩy file .env chứa thông tin cấu hình lên Git
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+.next-dev/
+out/
+*.log

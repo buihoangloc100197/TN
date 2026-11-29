@@ -1,0 +1,66 @@
+# Bảo mật tuyệt đối file môi trường & khóa bí mật (Database, Password, API Keys, Certificates)
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Dependencies & Virtual Environments
+node_modules/
+**/node_modules/
+**/.venv/
+venv/
+.venv/
+
+# Build & Cache outputs
+.next/
+**/.next/
+.next-dev/
+**/.next-dev/
+dist/
+**/dist/
+build/
+**/build/
+out/
+**/out/
+**/__pycache__/
+*.py[cod]
+**/.cache/
+*.tsbuildinfo
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Local Media Storage & Runtime State (CHÚ Ý: chỉ chặn thư mục dữ liệu /storage, KHÔNG chặn backend/src/infrastructure/storage/)
+/storage/
+backend/storage/
+backend/.payos-pending-orders.json
+/scripts/
+
+# Dữ liệu video phim & kết quả tạm (chặn file > 100MB vượt giới hạn GitHub)
+video_mau/
+video/
+dubbing_pipeline/input/*
+!dubbing_pipeline/input/.gitkeep
+dubbing_pipeline/work/*
+!dubbing_pipeline/work/.gitkeep
+dubbing_pipeline/output/*
+!dubbing_pipeline/output/.gitkeep
+
+# Thư mục git con & file test/debug cục bộ
+tools/suno_ai/bark/
+tools/probe_frames/
+tools/temp_chunks/
+test_*.mp3
+test_*.wav
+scratch_*.mp3
+scratch_*.wav
+frame_*.jpg
