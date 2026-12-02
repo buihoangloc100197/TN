@@ -1,7 +1,7 @@
 import axios, { InternalAxiosRequestConfig } from 'axios';
 
 export const API_BASE_URL =
-  import.meta.env.VITE_API_URL || 'http://localhost:4000/api/v1';
+  import.meta.env.VITE_API_URL || 'https://api-zoren.lhutech.click/api/v1';
 
 let activeToken: string | null = null;
 let onUnauthorizedCallback: ((reason: string) => void) | null = null;
