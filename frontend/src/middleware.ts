@@ -95,6 +95,15 @@ function buildCspHeader(nonce: string, isDev: boolean): string {
  * - In development, sends Clear-Site-Data: "cache" on first load after dev reboot.
  */
 export function middleware(request: NextRequest) {
+  const host = (
+    request.headers.get('x-forwarded-host') ||
+    request.headers.get('host') ||
+    ''
+  ).toLowerCase();
+  if (host.startsWith('adzoren.') && request.nextUrl.pathname === '/') {
+    return NextResponse.redirect(new URL('/admin/users', request.url));
+  }
+
   const isDev = process.env.NODE_ENV === 'development';
   const nonce = generateNonce();
   const cspHeader = buildCspHeader(nonce, isDev);
