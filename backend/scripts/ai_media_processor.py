@@ -38,9 +38,14 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", line_buffering=True)
 
+# Chế độ Cloud Lite cho server chia sẻ (AWS t3a.large / Dokploy RAM 1.5GB):
+# Tắt toàn bộ model AI local nặng (PyTorch, Demucs, ONNX UVR-MDX, RapidOCR, F5-TTS, Faster-Whisper),
+# chỉ chạy Cloud API (Gemini / Groq Whisper) + Edge-TTS + FFmpeg nhẹ (1 luồng CPU).
+CLOUD_LITE_MODE = os.getenv("ZOREN_CLOUD_LITE", "false").strip().lower() in ("1", "true", "yes", "on")
+
 # Giữ tối đa 50% số luồng CPU cho tác vụ nền để máy tính luôn mượt mà khi người dùng làm việc khác
 TOTAL_CPU_CORES = os.cpu_count() or 4
-SAFE_CPU_THREADS = max(2, min(6, TOTAL_CPU_CORES // 2))
+SAFE_CPU_THREADS = 1 if CLOUD_LITE_MODE else max(2, min(6, TOTAL_CPU_CORES // 2))
 WIN_BELOW_NORMAL_PRIORITY = 0x00004000 if sys.platform == "win32" else 0
 
 
@@ -53,13 +58,27 @@ def apply_low_impact_process_priority():
         except Exception:
             pass
 
-import cv2
+try:
+    import cv2
+except Exception:
+    cv2 = None
+
 import numpy as np
 from scipy import ndimage, signal
 import soundfile as sf
-import parselmouth
-from parselmouth.praat import call as praat_call
-import speech_recognition as sr
+
+try:
+    import parselmouth
+    from parselmouth.praat import call as praat_call
+except Exception:
+    parselmouth = None
+    praat_call = None
+
+try:
+    import speech_recognition as sr
+except Exception:
+    sr = None
+
 from deep_translator import GoogleTranslator
 import edge_tts
 
@@ -450,8 +469,55 @@ UVR_MODEL_URLS = [
 ]
 
 
+_TOKEN_USAGE_LOCK = threading.Lock()
+_TOKEN_USAGE = {
+    "promptTokens": 0,
+    "outputTokens": 0,
+    "thoughtTokens": 0,
+    "totalTokens": 0,
+    "apiCalls": 0,
+    "models": [],
+}
+
+
+def _record_gemini_usage(resp_json: dict, model_name: str = ""):
+    """Cộng dồn số token thực tế từ usageMetadata của Google Gemini cho video đang xử lý."""
+    if not isinstance(resp_json, dict):
+        return
+    meta = resp_json.get("usageMetadata") or {}
+    if not isinstance(meta, dict):
+        return
+    p_tok = int(meta.get("promptTokenCount") or 0)
+    c_tok = int(meta.get("candidatesTokenCount") or 0)
+    th_tok = int(meta.get("thoughtsTokenCount") or 0)
+    t_tok = int(meta.get("totalTokenCount") or (p_tok + c_tok + th_tok))
+    with _TOKEN_USAGE_LOCK:
+        _TOKEN_USAGE["promptTokens"] += p_tok
+        _TOKEN_USAGE["outputTokens"] += c_tok
+        _TOKEN_USAGE["thoughtTokens"] += th_tok
+        _TOKEN_USAGE["totalTokens"] += t_tok
+        _TOKEN_USAGE["apiCalls"] += 1
+        if model_name and model_name not in _TOKEN_USAGE["models"]:
+            _TOKEN_USAGE["models"].append(model_name)
+
+
+def _get_token_usage_snapshot() -> dict:
+    with _TOKEN_USAGE_LOCK:
+        return {
+            "promptTokens": _TOKEN_USAGE["promptTokens"],
+            "outputTokens": _TOKEN_USAGE["outputTokens"],
+            "thoughtTokens": _TOKEN_USAGE["thoughtTokens"],
+            "totalTokens": _TOKEN_USAGE["totalTokens"],
+            "apiCalls": _TOKEN_USAGE["apiCalls"],
+            "models": list(_TOKEN_USAGE["models"]),
+        }
+
+
 def emit_event(event_type: str, payload: dict):
-    print(f"{event_type}:{json.dumps(payload, ensure_ascii=False)}", flush=True)
+    out = dict(payload) if isinstance(payload, dict) else payload
+    if isinstance(out, dict) and event_type in ("PROGRESS", "STAGE_DATA", "RESULT"):
+        out.setdefault("tokenUsage", _get_token_usage_snapshot())
+    print(f"{event_type}:{json.dumps(out, ensure_ascii=False)}", flush=True)
 
 
 def run_cmd(cmd: list, cwd: str = None, check: bool = True):
@@ -944,6 +1010,8 @@ def _strip_watermark_and_non_dialogue_text(text: str, title: str = "") -> str:
 def _get_rapidocr_engine():
     """Khởi tạo bộ AI OCR ONNX (RapidOCR PP-OCRv6) không tốn token để đọc mặt chữ trên khung hình."""
     global _RAPIDOCR_SINGLETON
+    if CLOUD_LITE_MODE or cv2 is None:
+        return None
     if _RAPIDOCR_SINGLETON is not None:
         return _RAPIDOCR_SINGLETON
     if RapidOCR is None:
@@ -1613,6 +1681,8 @@ def _download_mdx_via_hf_hub(fname: str, dest_dir: str) -> str:
 
 def _resolve_mdx_model_spec() -> tuple:
     r"""Ưu tiên mô hình tách giọng trực tiếp UVR-MDX-NET-Voc_FT / Kim_Vocal_2 (cất tại D:\ZOREN_AI_MODELS\mdx) rồi dự phòng Inst_HQ_3."""
+    if CLOUD_LITE_MODE or ort is None:
+        return "", False
     mdx_root = os.path.join(get_zoren_models_root(), "mdx")
     os.makedirs(mdx_root, exist_ok=True)
 
@@ -1770,6 +1840,8 @@ _LAST_STEM_BACKEND_LABEL = "UVR-MDX-NET-Voc_FT DirectML GPU"
 
 def _get_demucs_separator(model_name: str = None):
     r"""Nạp bộ tách 4 kênh Meta HTDemucs v4 (cất cache trên ổ D:\ZOREN_AI_MODELS) với jobs=0 an toàn cho Windows CPU."""
+    if CLOUD_LITE_MODE:
+        return None
     if "_configure_ai_cache_dirs" in globals():
         _configure_ai_cache_dirs()
     req_model = (model_name or os.getenv("ZOREN_DEMUCS_MODEL") or "htdemucs").strip() or "htdemucs"
@@ -2267,7 +2339,7 @@ def detect_singer_or_speaker_gender(
     probe = np.concatenate(chunks) if chunks else pure_vocals_mono[: sr_rate * 40]
     if len(probe) > sr_rate * 48:
         probe = probe[: sr_rate * 48]
-    if len(probe) < int(0.3 * sr_rate):
+    if len(probe) < int(0.3 * sr_rate) or parselmouth is None or praat_call is None:
         return True, 165.0
 
     snd = parselmouth.Sound(probe.astype(np.float64), sampling_frequency=float(sr_rate))
@@ -2799,11 +2871,15 @@ def _is_whisper_hallucination(text_in: str, viet_hint: str = "", lang_code: str 
 
 
 def get_zoren_models_root() -> str:
-    """Ưu tiên lưu kho mô hình AI sang ổ D:\\ZOREN_AI_MODELS (nếu trống >= 3 GB) để bảo vệ ổ C."""
+    """Ưu tiên lưu kho mô hình AI sang ZOREN_AI_MODELS_DIR (Linux dùng /tmp/zoren_models, Windows ưu tiên ổ D)."""
     env_dir = (os.getenv("ZOREN_AI_MODELS_DIR") or "").strip()
     if env_dir:
         os.makedirs(env_dir, exist_ok=True)
         return env_dir
+    if sys.platform != "win32":
+        linux_tmp = "/tmp/zoren_models"
+        os.makedirs(linux_tmp, exist_ok=True)
+        return linux_tmp
     if sys.platform == "win32" and os.path.exists("D:\\"):
         try:
             if shutil.disk_usage("D:\\").free >= 3_000_000_000:
@@ -2887,6 +2963,8 @@ def _resolve_model_local_or_download(repo_or_name: str, local_folder: str) -> st
 
 def _load_best_whisper_model(source_lang: str, duration: float):
     """Nạp mô hình Whisper/PhoWhisper chính xác nhất phù hợp ngôn ngữ nguồn."""
+    if CLOUD_LITE_MODE:
+        raise RuntimeError("ZOREN_CLOUD_LITE=true: bỏ qua Faster-Whisper local, sử dụng Cloud API (Groq/Gemini).")
     from faster_whisper import WhisperModel
 
     dev, ctype = _detect_ct2_runtime()
@@ -4046,7 +4124,7 @@ def get_groq_config() -> tuple:
     if not api_key or "your_" in api_key.lower() or "placeholder" in api_key.lower():
         api_key = ""
     asr_model = os.getenv("GROQ_ASR_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
-    chat_model = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
+    chat_model = os.getenv("GROQ_CHAT_MODEL", "qwen/qwen3.8-27b").strip() or "qwen/qwen3.8-27b"
     return api_key, asr_model, chat_model
 
 
@@ -4950,7 +5028,9 @@ def _gemini_generate_content(
             )
             try:
                 with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                    return json.loads(resp.read().decode("utf-8")), None
+                    resp_data = json.loads(resp.read().decode("utf-8"))
+                    _record_gemini_usage(resp_data, cand_model)
+                    return resp_data, None
             except urllib.error.HTTPError as he:
                 err_body = ""
                 try:
@@ -5941,6 +6021,324 @@ def _format_conversational_vietnamese_phrasing(
     return s
 
 
+# ==============================================================================
+# MULTI-PROVIDER ROTATING BATCH TRANSLATOR (XOAY TUA LIEN TUC + GOM ME 40-60 CAU)
+# ==============================================================================
+# Tu dong xoay tua giua: Groq LLM Free (Qwen3.8 / GPT-OSS), Cerebras Free (1M tok/ngay),
+# OpenRouter Free (DeepSeek V3 / Qwen :free), NVIDIA NIM Free (DeepSeek V3 / Llama 70B),
+# SambaNova Free, DeepSeek V3 API -> Fallback Gemini -> Fallback GoogleTranslator (0d vo han).
+_ROTATING_LLM_LOCK = threading.Lock()
+_ROTATING_LLM_CURSOR = 0
+_ROTATING_LLM_COOLDOWN: dict = {}
+
+
+def _record_openai_usage(resp_json: dict, model_label: str = "") -> None:
+    """Ghi nhan so luong Token AI tu cac nha cung cap chuan OpenAI (Groq, Cerebras, OpenRouter, NVIDIA, DeepSeek)."""
+    if not isinstance(resp_json, dict):
+        return
+    usage = resp_json.get("usage")
+    if not isinstance(usage, dict):
+        return
+    p_tok = int(usage.get("prompt_tokens") or 0)
+    o_tok = int(usage.get("completion_tokens") or 0)
+    t_tok = int(usage.get("total_tokens") or (p_tok + o_tok))
+    if p_tok <= 0 and o_tok <= 0 and t_tok <= 0:
+        return
+    with _TOKEN_USAGE_LOCK:
+        _TOKEN_USAGE["promptTokens"] += p_tok
+        _TOKEN_USAGE["outputTokens"] += o_tok
+        _TOKEN_USAGE["totalTokens"] += t_tok
+        _TOKEN_USAGE["apiCalls"] += 1
+        if model_label and model_label not in _TOKEN_USAGE["models"]:
+            _TOKEN_USAGE["models"].append(model_label)
+
+
+def _clean_env_key(env_name: str) -> str:
+    val = (os.getenv(env_name) or "").strip().strip('"').strip("'")
+    if not val or "your_" in val.lower() or "placeholder" in val.lower() or "thay_" in val.lower():
+        return ""
+    return val
+
+
+def _build_rotating_llm_pool() -> list:
+    """Xay dung danh sach cac nha cung cap LLM chuan OpenAI dang co API key hop le de xoay tua."""
+    _ensure_backend_env_loaded()
+    pool = []
+
+    groq_key = _clean_env_key("GROQ_API_KEY")
+    if groq_key:
+        custom_groq = (os.getenv("GROQ_CHAT_MODEL") or "").strip()
+        groq_models = []
+        if custom_groq and custom_groq != "llama-3.3-70b-versatile":
+            groq_models.append(custom_groq)
+        for m in ("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+            if m not in groq_models:
+                groq_models.append(m)
+        for m in groq_models:
+            pool.append({
+                "id": f"groq:{m}",
+                "provider": "Groq",
+                "url": "https://api.groq.com/openai/v1/chat/completions",
+                "api_key": groq_key,
+                "model": m,
+                "extra_headers": {},
+            })
+
+    cerebras_key = _clean_env_key("CEREBRAS_API_KEY")
+    if cerebras_key:
+        cb_model = (os.getenv("CEREBRAS_MODEL") or "llama-3.3-70b").strip()
+        pool.append({
+            "id": f"cerebras:{cb_model}",
+            "provider": "Cerebras",
+            "url": "https://api.cerebras.ai/v1/chat/completions",
+            "api_key": cerebras_key,
+            "model": cb_model,
+            "extra_headers": {},
+        })
+
+    openrouter_key = _clean_env_key("OPENROUTER_API_KEY")
+    if openrouter_key:
+        or_models = [
+            (os.getenv("OPENROUTER_MODEL") or "deepseek/deepseek-chat-v3-0324:free").strip(),
+            "openrouter/free",
+        ]
+        seen_or = set()
+        for m in or_models:
+            if m and m not in seen_or:
+                seen_or.add(m)
+                pool.append({
+                    "id": f"openrouter:{m}",
+                    "provider": "OpenRouter",
+                    "url": "https://openrouter.ai/api/v1/chat/completions",
+                    "api_key": openrouter_key,
+                    "model": m,
+                    "extra_headers": {
+                        "HTTP-Referer": "https://zoren-ai-studio.local",
+                        "X-Title": "ZOREN AI Video Studio",
+                    },
+                })
+
+    nvidia_key = _clean_env_key("NVIDIA_API_KEY")
+    if nvidia_key:
+        nv_model = (os.getenv("NVIDIA_MODEL") or "deepseek-ai/deepseek-v3.2").strip()
+        pool.append({
+            "id": f"nvidia:{nv_model}",
+            "provider": "NVIDIA-NIM",
+            "url": "https://integrate.api.nvidia.com/v1/chat/completions",
+            "api_key": nvidia_key,
+            "model": nv_model,
+            "extra_headers": {},
+        })
+
+    sambanova_key = _clean_env_key("SAMBANOVA_API_KEY")
+    if sambanova_key:
+        sn_model = (os.getenv("SAMBANOVA_MODEL") or "Meta-Llama-3.3-70B-Instruct").strip()
+        pool.append({
+            "id": f"sambanova:{sn_model}",
+            "provider": "SambaNova",
+            "url": "https://api.sambanova.ai/v1/chat/completions",
+            "api_key": sambanova_key,
+            "model": sn_model,
+            "extra_headers": {},
+        })
+
+    deepseek_key = _clean_env_key("DEEPSEEK_API_KEY")
+    if deepseek_key:
+        ds_model = (os.getenv("DEEPSEEK_MODEL") or "deepseek-chat").strip()
+        pool.append({
+            "id": f"deepseek:{ds_model}",
+            "provider": "DeepSeek",
+            "url": "https://api.deepseek.com/v1/chat/completions",
+            "api_key": deepseek_key,
+            "model": ds_model,
+            "extra_headers": {},
+        })
+
+    return pool
+
+
+def _call_openai_compat_chat(entry: dict, system_prompt: str, user_prompt: str, timeout: int = 45) -> tuple:
+    """Goi 1 nha cung cap chuan OpenAI /v1/chat/completions. Tra ve (text_content, status_code)."""
+    payload = {
+        "model": entry["model"],
+        "temperature": 0.25,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {entry['api_key']}",
+        "User-Agent": "ZOREN-AI-Studio/2.1",
+    }
+    headers.update(entry.get("extra_headers") or {})
+    req = urllib.request.Request(
+        entry["url"],
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        _record_openai_usage(data, entry["id"])
+        choices = data.get("choices") or []
+        if not choices:
+            return "", 200
+        content = str((choices[0].get("message") or {}).get("content") or "").strip()
+        # Bo the <think>...</think> neu model reasoning (Qwen3 / DeepSeek-R1) tra ve
+        content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL | re.IGNORECASE).strip()
+        return content, 200
+    except urllib.error.HTTPError as he:
+        return "", int(he.code or 500)
+    except Exception:
+        return "", 599
+
+
+def _parse_batch_translation_json(raw_text: str, expected_count: int) -> dict:
+    """Giai ma ket qua JSON [{"i": 0, "t": "..."}] tu LLM thanh dict {idx: translated_text}."""
+    if not raw_text:
+        return {}
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z]*\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    start_i = cleaned.find("[")
+    end_i = cleaned.rfind("]")
+    if start_i != -1 and end_i != -1 and end_i > start_i:
+        cleaned = cleaned[start_i : end_i + 1]
+    parsed = {}
+    try:
+        arr = json.loads(cleaned)
+        if isinstance(arr, list):
+            for item in arr:
+                if isinstance(item, dict) and "i" in item and "t" in item:
+                    idx = int(item["i"])
+                    txt = str(item["t"] or "").strip()
+                    if 0 <= idx < expected_count and txt:
+                        parsed[idx] = txt
+    except Exception:
+        # Fallback: doc dinh dang dong [0] ... hoac 0: ...
+        for ln in raw_text.splitlines():
+            m = re.match(r"^\s*[\[\(]?\s*(\d+)\s*[\]\)\.\:\-]\s*(.+)$", ln)
+            if m:
+                idx = int(m.group(1))
+                txt = m.group(2).strip().strip('"')
+                if 0 <= idx < expected_count and txt:
+                    parsed[idx] = txt
+    return parsed
+
+
+def multi_provider_translate_batch_context(
+    segments: list, source_lang: str, target_lang: str, is_music: bool
+) -> list:
+    """
+    Dich gom me (Batch Translation 40-60 cau/1 lan goi API) va xoay tua lien tuc
+    giua Groq Free / Cerebras Free / OpenRouter Free / NVIDIA NIM / SambaNova / DeepSeek.
+    """
+    global _ROTATING_LLM_CURSOR
+    pool = _build_rotating_llm_pool()
+    if not pool or not segments:
+        return segments
+
+    cfg = TARGET_LANG_CONFIG.get(target_lang, TARGET_LANG_CONFIG["en-GB"])
+    target_label = cfg["label_vi"]
+    try:
+        batch_size = max(20, min(60, int(os.getenv("ZOREN_TRANSLATE_BATCH_SIZE", "50"))))
+    except Exception:
+        batch_size = 50
+
+    out_segs = [dict(s) for s in segments]
+    todo_indices = [
+        idx for idx, s in enumerate(out_segs)
+        if not (s.get("translatedText") or "").strip() and (s.get("sourceText") or "").strip()
+    ]
+    if not todo_indices:
+        return out_segs
+
+    style_hint = (
+        "Lời bài hát / ca khúc giàu nhạc tính, ngắn gọn để khớp nhịp hát."
+        if is_music
+        else "Lời thoại phim / vlog tự nhiên, xưng hô đúng ngữ cảnh nhân vật, câu súc tích khớp thời lượng nói để lồng tiếng."
+    )
+    system_prompt = (
+        f"Bạn là chuyên gia dịch phim và lồng tiếng sang {target_label}. {style_hint}\n"
+        f"QUY TẮC BẮT BUỘC:\n"
+        f"1. Trả về DUY NHẤT một mảng JSON hợp lệ có cấu trúc: "
+        f'[{{"i": 0, "t": "bản dịch"}}, {{"i": 1, "t": "bản dịch"}}].\n'
+        f"2. Giữ nguyên đúng chỉ số 'i' cho từng câu, không gộp câu, không bỏ sót câu, không giải thích thêm.\n"
+        f"3. Bản dịch phải 100% bằng {target_label} tự nhiên (không để sót ký tự ngoại ngữ nguồn)."
+    )
+
+    total_todo = len(todo_indices)
+    done_cnt = 0
+
+    for b_start in range(0, total_todo, batch_size):
+        chunk_indices = todo_indices[b_start : b_start + batch_size]
+        items_payload = [
+            {"i": local_i, "s": str(out_segs[orig_idx].get("sourceText") or "").strip()}
+            for local_i, orig_idx in enumerate(chunk_indices)
+        ]
+        user_prompt = json.dumps(items_payload, ensure_ascii=False)
+
+        n_pool = len(pool)
+        with _ROTATING_LLM_LOCK:
+            start_cursor = _ROTATING_LLM_CURSOR % n_pool
+            _ROTATING_LLM_CURSOR = (start_cursor + 1) % n_pool
+
+        translated_map = {}
+        used_provider_id = ""
+        now_t = time.monotonic()
+
+        for offset in range(n_pool):
+            entry = pool[(start_cursor + offset) % n_pool]
+            pid = entry["id"]
+            if _ROTATING_LLM_COOLDOWN.get(pid, 0.0) > now_t:
+                continue
+
+            raw_out, status_code = _call_openai_compat_chat(entry, system_prompt, user_prompt, timeout=50)
+            if status_code in (401, 403):
+                _ROTATING_LLM_COOLDOWN[pid] = time.monotonic() + 3600.0
+                print(f"[AI-ROTATE] {pid} trả HTTP {status_code} -> tạm nghỉ 1h, chuyển sang nguồn kế tiếp.", file=sys.stderr)
+                continue
+            if status_code in (402, 429) or status_code >= 500:
+                _ROTATING_LLM_COOLDOWN[pid] = time.monotonic() + 120.0
+                print(f"[AI-ROTATE] {pid} gặp HTTP {status_code} -> cooldown 120s, xoay tua sang nguồn kế tiếp.", file=sys.stderr)
+                continue
+
+            parsed = _parse_batch_translation_json(raw_out, len(chunk_indices))
+            if len(parsed) >= max(1, int(len(chunk_indices) * 0.7)):
+                translated_map = parsed
+                used_provider_id = pid
+                break
+
+        if translated_map:
+            for local_i, orig_idx in enumerate(chunk_indices):
+                cand = (translated_map.get(local_i) or "").strip()
+                if cand:
+                    if target_lang in ("vi", "vi-VN") and re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", cand):
+                        continue
+                    out_segs[orig_idx]["translatedText"] = cand
+                    done_cnt += 1
+
+            ratio = done_cnt / float(max(1, total_todo))
+            emit_event("PROGRESS", {
+                "stageKey": "PHIEN_DICH_AM_THANH_VA_SUB",
+                "stageNumber": 3,
+                "percent": min(58, 42 + int(round(16.0 * ratio))),
+                "message": (
+                    f"Bước 3/5: Dịch gom mẻ {len(chunk_indices)} câu/lần qua {used_provider_id} "
+                    f"({done_cnt}/{total_todo} câu)..."
+                ),
+                "doneCount": done_cnt,
+                "totalCount": total_todo,
+                "unitLabel": "câu đã dịch",
+            })
+
+    return out_segs
+
+
 def translate_segments(segments: list, source_lang: str, target_lang: str, is_music: bool) -> list:
     global _CURRENT_VIDEO_WORLD_CONTEXT
     if not segments:
@@ -6039,10 +6437,18 @@ def translate_segments(segments: list, source_lang: str, target_lang: str, is_mu
                 seg["translatedText"] = _polish_translated(str(seg["translatedText"]), s_dur)
         return already_done
 
-    already_done = gemini_translate_batch_context(already_done, source_lang, target_lang, is_music)
+    # 1. Ưu tiên Dịch gom mẻ 40-60 câu/lần xoay tua giữa Groq / Cerebras / OpenRouter / NVIDIA / SambaNova / DeepSeek
+    already_done = multi_provider_translate_batch_context(already_done, source_lang, target_lang, is_music)
     for s in already_done:
         if _has_foreign_cjk_when_target_vi(str(s.get("translatedText") or "")):
             s["translatedText"] = ""
+
+    # 2. Chỉ gọi Gemini dự phòng nếu còn câu chưa dịch xong
+    if not all((s.get("translatedText") or "").strip() for s in already_done):
+        already_done = gemini_translate_batch_context(already_done, source_lang, target_lang, is_music)
+        for s in already_done:
+            if _has_foreign_cjk_when_target_vi(str(s.get("translatedText") or "")):
+                s["translatedText"] = ""
 
     if all((s.get("translatedText") or "").strip() for s in already_done):
         for s in already_done:
@@ -6591,6 +6997,8 @@ _F5_VIVOICE_LOAD_FAILED = False
 def _get_f5_vivoice_engine():
     """Nạp mô hình Clone Giọng Tiếng Việt hynt/F5-TTS-Vietnamese-ViVoice từ dubbing_pipeline (cache D:\\ZOREN_AI_MODELS)."""
     global _F5_VIVOICE_SINGLETON, _F5_VIVOICE_LOAD_FAILED
+    if CLOUD_LITE_MODE:
+        return None
     if _F5_VIVOICE_SINGLETON is not None:
         return _F5_VIVOICE_SINGLETON
     if _F5_VIVOICE_LOAD_FAILED:
@@ -6672,6 +7080,8 @@ def _analyze_segment_prosody_from_file(f_voc: sf.SoundFile, st_sec: float, ed_se
                     info["internal_pause_frac"] = round(float(i_lo + best_center) / float(n_f), 3)
 
         # 2. Phân tích F0 (Giới tính + Độ nhấn nhá cao độ + Ngữ điệu lên/xuống cuối câu)
+        if parselmouth is None or praat_call is None:
+            return info
         snd = parselmouth.Sound(mono, sampling_frequency=float(sr))
         pitch = praat_call(snd, "To Pitch (ac)", 0.02, 75.0, 15, "no", 0.04, 0.45, 0.035, 0.35, 0.14, 480.0)
         f0 = pitch.selected_array["frequency"]
@@ -6744,7 +7154,13 @@ async def synthesize_all_tts(
         pass
 
     api_key, _, _ = get_gemini_config()
-    use_gemini_tts = bool(api_key) and (not _GEMINI_TTS_DISABLED_REASON) and (os.getenv("GEMINI_TTS_ENABLED", "1").strip() != "0")
+    # Trên Cloud Lite (Dokploy) ưu tiên Microsoft Azure Neural (edge-tts) miễn phí vô hạn, tránh chạm trần 10 RPD của Gemini TTS Free
+    default_gem_tts = "0" if CLOUD_LITE_MODE else "1"
+    use_gemini_tts = (
+        bool(api_key)
+        and (not _GEMINI_TTS_DISABLED_REASON)
+        and (os.getenv("GEMINI_TTS_ENABLED", default_gem_tts).strip().lower() not in ("0", "false", "no", "off"))
+    )
     gem_sem = asyncio.Semaphore(3)
     sem = asyncio.Semaphore(8)
 
@@ -7167,7 +7583,7 @@ def imprint_melody_and_prosody_psola(
         ratio = float(np.clip(target_dur / max(0.15, tts_dur), 0.58, 0.98))
 
     try:
-        if not is_music and abs(ratio - 1.0) <= 0.04:
+        if (not is_music and abs(ratio - 1.0) <= 0.04) or parselmouth is None or praat_call is None:
             out_pcm = tts_clean.astype(np.float32).copy()
             rel_n = min(int(0.035 * sr_rate), len(out_pcm) // 4)
             if rel_n > 4:

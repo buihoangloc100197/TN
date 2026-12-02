@@ -18,8 +18,22 @@ export class SecurityResiliencyService {
   private rateBuckets = new Map<string, { count: number; resetAt: number }>();
   private idempotencyStore = new Map<string, { result: any; expiresAt: number }>();
 
+  private pruneExpired(now: number) {
+    if (this.rateBuckets.size > 2000) {
+      for (const [k, v] of this.rateBuckets) {
+        if (now > v.resetAt) this.rateBuckets.delete(k);
+      }
+    }
+    if (this.idempotencyStore.size > 2000) {
+      for (const [k, v] of this.idempotencyStore) {
+        if (now > v.expiresAt) this.idempotencyStore.delete(k);
+      }
+    }
+  }
+
   checkRateLimit(key: string, maxRequests: number, windowSeconds: number) {
     const now = Date.now();
+    this.pruneExpired(now);
     const record = this.rateBuckets.get(key);
     if (!record || now > record.resetAt) {
       this.rateBuckets.set(key, { count: 1, resetAt: now + windowSeconds * 1000 });
@@ -158,6 +172,12 @@ export class CentralizedExceptionFilter implements ExceptionFilter {
       );
     }
 
+    const isProd = (process.env.NODE_ENV || '').toLowerCase() === 'production';
+    const safeClientMessage =
+      isProd && status >= 500 && !(exception instanceof HttpException)
+        ? 'Lỗi hệ thống nội bộ. Vui lòng thử lại sau.'
+        : message;
+
     response.status(status).json(
       typeof exceptionResponse === 'object' && exceptionResponse !== null
         ? {
@@ -166,7 +186,7 @@ export class CentralizedExceptionFilter implements ExceptionFilter {
           }
         : {
             success: false,
-            message,
+            message: safeClientMessage,
           }
     );
   }

@@ -7,6 +7,7 @@ import * as readline from 'readline';
 import { SpExecutorService } from '../database/sp-executor.service';
 import { MediaStorageService } from '../storage/media-storage.service';
 import { ProgressGateway } from '../../presentation/gateways/progress.gateway';
+import { TokenUsageSnapshot } from '../../domain/interfaces/saas-domain.interface';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const ffmpegStaticPath: string = require('ffmpeg-static');
@@ -53,6 +54,11 @@ interface WorkerJobPaths {
 
 @Injectable()
 export class AiPipelineWorkerService implements OnModuleInit {
+  // Hàng đợi FIFO tuần tự (concurrency = 1) hỗ trợ đẩy hàng loạt cả thư mục video mà không gây tràn RAM/GPU
+  private readonly pendingQueue: AiVideoJobPayload[] = [];
+  private activeJobVideoId: string | null = null;
+  private isDrainingQueue = false;
+
   private readonly liveProgressByVideo = new Map<
     string,
     {
@@ -63,6 +69,9 @@ export class AiPipelineWorkerService implements OnModuleInit {
       doneCount?: number;
       totalCount?: number;
       unitLabel?: string;
+      queuePosition?: number;
+      queueLength?: number;
+      tokenUsage?: TokenUsageSnapshot;
       updatedAt: string;
       logs: Array<{
         time: string;
@@ -87,6 +96,14 @@ export class AiPipelineWorkerService implements OnModuleInit {
     return this.liveProgressByVideo.get(videoId) || null;
   }
 
+  getQueueSummary() {
+    return {
+      activeVideoId: this.activeJobVideoId,
+      pendingCount: this.pendingQueue.length,
+      pendingVideoIds: this.pendingQueue.map((j) => j.videoId),
+    };
+  }
+
   private recordLiveProgress(
     videoId: string,
     entry: {
@@ -97,6 +114,9 @@ export class AiPipelineWorkerService implements OnModuleInit {
       doneCount?: number;
       totalCount?: number;
       unitLabel?: string;
+      queuePosition?: number;
+      queueLength?: number;
+      tokenUsage?: TokenUsageSnapshot;
     }
   ) {
     const now = new Date();
@@ -121,6 +141,9 @@ export class AiPipelineWorkerService implements OnModuleInit {
     if (entry.doneCount !== undefined) existing.doneCount = entry.doneCount;
     if (entry.totalCount !== undefined) existing.totalCount = entry.totalCount;
     if (entry.unitLabel !== undefined) existing.unitLabel = entry.unitLabel;
+    if (entry.queuePosition !== undefined) existing.queuePosition = entry.queuePosition;
+    if (entry.queueLength !== undefined) existing.queueLength = entry.queueLength;
+    if (entry.tokenUsage !== undefined) existing.tokenUsage = entry.tokenUsage;
     existing.updatedAt = now.toISOString();
 
     const lastLog = existing.logs[existing.logs.length - 1];
@@ -216,16 +239,107 @@ export class AiPipelineWorkerService implements OnModuleInit {
     });
   }
 
-  // SKILL 3 & SKILL 6: Thực thi 5 mắt xích AI & FFmpeg thực tế bất đồng bộ kèm Retry (attempts: 3) & Circuit Breaker hoàn Quota
+  // SKILL 3 & SKILL 6: Xếp hàng FIFO tuần tự (concurrency = 1) hỗ trợ đẩy hàng loạt 1 thư mục nhiều video an toàn RAM/GPU
   async enqueueAndProcessJob(job: AiVideoJobPayload) {
     this.spExecutor.incrementActiveJob();
     this.liveProgressByVideo.delete(job.videoId);
+
+    // Tránh xếp trùng cùng 1 videoId nếu người dùng bấm nhiều lần
+    const alreadyQueued =
+      this.activeJobVideoId === job.videoId ||
+      this.pendingQueue.some((item) => item.videoId === job.videoId);
+    if (alreadyQueued) {
+      this.spExecutor.decrementActiveJob();
+      return;
+    }
+
+    this.pendingQueue.push(job);
+    const queuePos = this.pendingQueue.length + (this.activeJobVideoId ? 1 : 0);
+    const queueLen = this.pendingQueue.length + (this.activeJobVideoId ? 1 : 0);
+
+    if (this.activeJobVideoId) {
+      const waitMsg = `Đang chờ trong hàng đợi xử lý hàng loạt (vị trí #${queuePos}/${queueLen})...`;
+      const waitTime = this.recordLiveProgress(job.videoId, {
+        stageKey: 'KIEM_TRA_NGON_NGU_VA_SUB',
+        stageNumber: 1,
+        percent: 1,
+        message: waitMsg,
+        queuePosition: queuePos,
+        queueLength: queueLen,
+      });
+      this.progressGateway.broadcastProgress({
+        videoId: job.videoId,
+        status: 'DANG_CHO_HANG_DOI',
+        currentStage: 'KIEM_TRA_NGON_NGU_VA_SUB',
+        stageNumber: 1,
+        totalStages: 5,
+        progressPercent: 1,
+        message: waitMsg,
+        queuePosition: queuePos,
+        queueLength: queueLen,
+        timestamp: waitTime,
+      });
+    }
+
+    if (!this.isDrainingQueue) {
+      setImmediate(() => {
+        void this.drainJobQueue();
+      });
+    }
+  }
+
+  private async drainJobQueue() {
+    if (this.isDrainingQueue) return;
+    this.isDrainingQueue = true;
+    try {
+      while (this.pendingQueue.length > 0) {
+        const nextJob = this.pendingQueue.shift()!;
+        this.activeJobVideoId = nextJob.videoId;
+        // Cập nhật vị trí hàng đợi mới cho các video còn chờ phía sau
+        this.pendingQueue.forEach((waitingJob, idx) => {
+          const pos = idx + 2;
+          const total = this.pendingQueue.length + 1;
+          const msg = `Đang chờ trong hàng đợi xử lý hàng loạt (vị trí #${pos}/${total})...`;
+          const ts = this.recordLiveProgress(waitingJob.videoId, {
+            stageKey: 'KIEM_TRA_NGON_NGU_VA_SUB',
+            stageNumber: 1,
+            percent: 1,
+            message: msg,
+            queuePosition: pos,
+            queueLength: total,
+          });
+          this.progressGateway.broadcastProgress({
+            videoId: waitingJob.videoId,
+            status: 'DANG_CHO_HANG_DOI',
+            currentStage: 'KIEM_TRA_NGON_NGU_VA_SUB',
+            stageNumber: 1,
+            totalStages: 5,
+            progressPercent: 1,
+            message: msg,
+            queuePosition: pos,
+            queueLength: total,
+            timestamp: ts,
+          });
+        });
+        await this.processSingleJob(nextJob);
+        this.activeJobVideoId = null;
+      }
+    } finally {
+      this.activeJobVideoId = null;
+      this.isDrainingQueue = false;
+    }
+  }
+
+  private async processSingleJob(job: AiVideoJobPayload) {
     const initMsg = 'Bước 1/5: Đang khởi chạy ngay quy trình phân tích ngôn ngữ, sub & âm thanh...';
     const initTime = this.recordLiveProgress(job.videoId, {
       stageKey: 'KIEM_TRA_NGON_NGU_VA_SUB',
       stageNumber: 1,
       percent: 5,
       message: initMsg,
+      queuePosition: 1,
+      queueLength: this.pendingQueue.length + 1,
+      tokenUsage: { promptTokens: 0, outputTokens: 0, thoughtTokens: 0, totalTokens: 0, apiCalls: 0, models: [] },
     });
 
     this.progressGateway.broadcastProgress({
@@ -236,6 +350,9 @@ export class AiPipelineWorkerService implements OnModuleInit {
       totalStages: 5,
       progressPercent: 5,
       message: initMsg,
+      queuePosition: 1,
+      queueLength: this.pendingQueue.length + 1,
+      tokenUsage: { promptTokens: 0, outputTokens: 0, thoughtTokens: 0, totalTokens: 0, apiCalls: 0, models: [] },
       timestamp: initTime,
     });
 
@@ -249,7 +366,7 @@ export class AiPipelineWorkerService implements OnModuleInit {
       )
       .catch(() => {});
 
-    setImmediate(async () => {
+    {
       const safeLangTag = job.targetLang.replace(/[^a-zA-Z0-9_-]/g, '_');
       const outputStorageKey = `processed-videos/${job.userId}/${job.videoId}_${safeLangTag}.mp4`;
       const extractedVocalKey = `extracted-audio/${job.userId}/${job.videoId}_vocals.mp3`;
@@ -528,6 +645,7 @@ export class AiPipelineWorkerService implements OnModuleInit {
           : outputVideoStreamUrl;
         const voiceSubOutputStreamUrl = dubOkFinal ? outputVideoStreamUrl : null;
 
+        const finalTokenUsage: TokenUsageSnapshot | undefined = result?.tokenUsage;
         const doneMsg =
           'Hoàn tất toàn bộ 5 bước chuyển ngữ & đồng bộ! Đang mở trang xem và tải video thành phẩm...';
         const doneTime = this.recordLiveProgress(job.videoId, {
@@ -538,6 +656,7 @@ export class AiPipelineWorkerService implements OnModuleInit {
           doneCount: Array.isArray(result?.segments) ? result.segments.length : undefined,
           totalCount: Array.isArray(result?.segments) ? result.segments.length : undefined,
           unitLabel: 'câu thành phẩm',
+          tokenUsage: finalTokenUsage,
         });
 
         this.progressGateway.broadcastProgress({
@@ -548,6 +667,7 @@ export class AiPipelineWorkerService implements OnModuleInit {
           totalStages: 5,
           progressPercent: 100,
           message: doneMsg,
+          tokenUsage: finalTokenUsage,
           timestamp: doneTime,
           detectedSourceLang: result?.detectedSourceLang,
           hasOriginalSub: result?.hasOriginalSub,
@@ -611,7 +731,7 @@ export class AiPipelineWorkerService implements OnModuleInit {
         }
         this.spExecutor.decrementActiveJob();
       }
-    });
+    }
   }
 
   private async executeRealProcessorWithRetry(
@@ -708,6 +828,8 @@ export class AiPipelineWorkerService implements OnModuleInit {
             const doneCount = p.doneCount !== undefined ? Number(p.doneCount) : undefined;
             const totalCount = p.totalCount !== undefined ? Number(p.totalCount) : undefined;
             const unitLabel = p.unitLabel ? String(p.unitLabel) : undefined;
+            const tokenUsage: TokenUsageSnapshot | undefined =
+              p.tokenUsage && typeof p.tokenUsage === 'object' ? p.tokenUsage : undefined;
 
             const logTime = this.recordLiveProgress(job.videoId, {
               stageKey,
@@ -717,6 +839,7 @@ export class AiPipelineWorkerService implements OnModuleInit {
               doneCount,
               totalCount,
               unitLabel,
+              tokenUsage,
             });
 
             pendingDbWrites.push(
@@ -742,6 +865,7 @@ export class AiPipelineWorkerService implements OnModuleInit {
               doneCount,
               totalCount,
               unitLabel,
+              tokenUsage,
               timestamp: logTime,
               detectedSourceLang: p.detectedSourceLang,
               hasOriginalSub: p.hasOriginalSub,

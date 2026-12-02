@@ -28,6 +28,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   Zap,
+  FolderOpen,
+  Layers,
+  Trash2,
+  ExternalLink,
 } from 'lucide-react';
 import { Badge, Button, Input, Label, Progress, Select } from '@/components/ui/shadcn';
 import { ShimmerButton } from '@/components/ui/shimmer-button';
@@ -35,6 +39,18 @@ import { ShimmerButton } from '@/components/ui/shimmer-button';
 const SUPPORTED_EXTS = ['MP4', 'MOV', 'MKV', 'WEBM'] as const;
 type SupportedVideoFormat = (typeof SUPPORTED_EXTS)[number];
 type BgUploadStatus = 'IDLE' | 'UPLOADING' | 'READY' | 'ERROR';
+type BatchItemStatus = 'PENDING' | 'UPLOADING' | 'QUEUED' | 'ERROR';
+
+interface BatchVideoItem {
+  id: string;
+  file: File;
+  title: string;
+  ext: SupportedVideoFormat;
+  status: BatchItemStatus;
+  percent: number;
+  videoId?: string;
+  error?: string;
+}
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2GB
 
@@ -52,6 +68,9 @@ export default function UploadVideoPage() {
   const objectUrlRef = useRef<string | null>(null);
   const handedOffRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const [batchItems, setBatchItems] = useState<BatchVideoItem[]>([]);
+  const [batchRunning, setBatchRunning] = useState(false);
 
   const uploadAbortRef = useRef<AbortController | null>(null);
   const draftVideoIdRef = useRef<string | null>(null);
@@ -340,10 +359,81 @@ export default function UploadVideoPage() {
     startBackgroundUpload(file, defaultTitle, ext as SupportedVideoFormat);
   };
 
+  const applySelectedFilesList = (rawFiles: FileList | File[], forceBatch = false) => {
+    const arr = Array.from(rawFiles || []);
+    if (!arr.length) return;
+
+    const validFiles: { file: File; ext: SupportedVideoFormat }[] = [];
+    let skippedInvalid = 0;
+    let skippedTooLarge = 0;
+
+    for (const f of arr) {
+      const ext = (f.name.split('.').pop() || '').toUpperCase();
+      if (!SUPPORTED_EXTS.includes(ext as SupportedVideoFormat)) {
+        skippedInvalid += 1;
+        continue;
+      }
+      if (f.size > MAX_FILE_BYTES) {
+        skippedTooLarge += 1;
+        continue;
+      }
+      validFiles.push({ file: f, ext: ext as SupportedVideoFormat });
+    }
+
+    if (validFiles.length === 0) {
+      addToast({
+        type: 'error',
+        title: 'Không tìm thấy video hợp lệ',
+        description:
+          skippedTooLarge > 0
+            ? 'Các tệp video vượt quá giới hạn 2GB.'
+            : 'Vui lòng chọn tệp hoặc thư mục chứa video .MP4, .MOV, .MKV hoặc .WEBM.',
+      });
+      return;
+    }
+
+    // Nếu chỉ chọn 1 tệp duy nhất và chưa có hàng đợi batch -> giữ trải nghiệm xem trước & tải nền 1 video
+    if (!forceBatch && validFiles.length === 1 && batchItems.length === 0) {
+      applySelectedLocalFile(validFiles[0].file);
+      return;
+    }
+
+    // Chế độ Batch nhiều video / cả thư mục
+    if (selectedFile) {
+      handleClearLocalFile();
+    }
+
+    validFiles.sort((a, b) => a.file.name.localeCompare(b.file.name, undefined, { numeric: true }));
+    const newItems: BatchVideoItem[] = validFiles.map(({ file, ext }, idx) => ({
+      id: `${Date.now()}-${idx}-${file.name}`,
+      file,
+      title: file.name.replace(/\.[^/.]+$/, ''),
+      ext,
+      status: 'PENDING',
+      percent: 0,
+    }));
+
+    setBatchItems((prev) => [...prev, ...newItems]);
+    addToast({
+      type: 'success',
+      title: `Đã thêm ${newItems.length} video vào hàng đợi`,
+      description:
+        skippedInvalid > 0
+          ? `Tự động bỏ qua ${skippedInvalid} tệp không phải video. Hệ thống sẽ xử lý tuần tự từng video (FIFO) để tránh tràn RAM/GPU.`
+          : 'Hệ thống sẽ tải lên và xử lý tuần tự từng video (FIFO) bằng cùng cấu hình ngôn ngữ & giọng đọc.',
+    });
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      applySelectedLocalFile(file);
+    if (e.target.files && e.target.files.length > 0) {
+      applySelectedFilesList(e.target.files, false);
+    }
+    e.target.value = '';
+  };
+
+  const handleFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      applySelectedFilesList(e.target.files, true);
     }
     e.target.value = '';
   };
@@ -352,9 +442,125 @@ export default function UploadVideoPage() {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      applySelectedLocalFile(file);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      applySelectedFilesList(e.dataTransfer.files, false);
+    }
+  };
+
+  const handleRemoveBatchItem = (id: string) => {
+    if (batchRunning) return;
+    setBatchItems((prev) => prev.filter((it) => it.id !== id));
+  };
+
+  const handleClearBatch = () => {
+    if (batchRunning) return;
+    setBatchItems([]);
+  };
+
+  const handleStartBatchProcessing = async () => {
+    const pendingItems = batchItems.filter((it) => it.status === 'PENDING' || it.status === 'ERROR');
+    if (pendingItems.length === 0) {
+      addToast({
+        type: 'warning',
+        title: 'Hàng đợi đã xử lý hết',
+        description: 'Tất cả video trong danh sách đã được đẩy vào hàng đợi máy chủ.',
+      });
+      return;
+    }
+
+    setBatchRunning(true);
+    let queuedCount = 0;
+    let firstQueuedVideoId: string | null = null;
+
+    for (const item of pendingItems) {
+      setBatchItems((prev) =>
+        prev.map((it) =>
+          it.id === item.id ? { ...it, status: 'UPLOADING', percent: 5, error: undefined } : it
+        )
+      );
+
+      try {
+        const presignRes = await apiClient.post('/videos/presigned-upload-url', {
+          title: item.title,
+          fileExtension: item.ext.toLowerCase(),
+          fileSizeBytes: item.file.size,
+        });
+        const { videoId, storageKey, uploadUrl } = presignRes.data.data;
+
+        await axios.put(uploadUrl, item.file, {
+          headers: {
+            'Content-Type': item.file.type || 'application/octet-stream',
+          },
+          maxBodyLength: Infinity,
+          maxContentLength: Infinity,
+          timeout: 600000,
+          onUploadProgress: (progressEvent) => {
+            if (progressEvent.total && progressEvent.total > 0) {
+              const pct = Math.min(95, Math.max(8, Math.round((progressEvent.loaded / progressEvent.total) * 95)));
+              setBatchItems((prev) =>
+                prev.map((it) => (it.id === item.id ? { ...it, percent: pct } : it))
+              );
+            }
+          },
+        });
+
+        const completeRes = await apiClient.post(
+          `/videos/${videoId}/upload-complete`,
+          {
+            storageKey,
+            durationSeconds: 60,
+            fileSizeBytes: item.file.size,
+            browserCanPlay: true,
+          },
+          { timeout: 60000 }
+        );
+
+        const serverDur = Number(completeRes.data?.data?.durationSeconds) || 60;
+        const reqMin = Math.max(1, Math.ceil(serverDur / 60));
+
+        await apiClient.post(`/videos/${videoId}/dispatch-job`, {
+          title: item.title,
+          sourceLanguage: 'auto',
+          targetLanguage: targetLang,
+          syncMode,
+          audioMode,
+          dubbingConfig,
+          requiredMinutes: reqMin,
+        });
+
+        queuedCount += 1;
+        if (!firstQueuedVideoId) firstQueuedVideoId = videoId;
+
+        setBatchItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id ? { ...it, status: 'QUEUED', percent: 100, videoId } : it
+          )
+        );
+      } catch (err: any) {
+        const errMsg =
+          err?.response?.data?.message || err?.message || 'Lỗi tải lên hoặc đẩy vào hàng đợi.';
+        setBatchItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id ? { ...it, status: 'ERROR', error: errMsg } : it
+          )
+        );
+        if (err?.response?.status === 402 || err?.response?.data?.errorCode === 'INSUFFICIENT_QUOTA') {
+          setShowQuotaModal(true);
+          break;
+        }
+      }
+    }
+
+    setBatchRunning(false);
+    refreshProfile();
+
+    if (queuedCount > 0) {
+      addToast({
+        type: 'success',
+        title: `Đã đưa ${queuedCount}/${pendingItems.length} video vào hàng đợi FIFO`,
+        description:
+          'Máy chủ đang tự động xử lý tuần tự từng video và tải kết quả lên Cloudinary. Bạn có thể bấm mở từng video để theo dõi tiến độ & Token AI.',
+      });
     }
   };
 
@@ -407,6 +613,10 @@ export default function UploadVideoPage() {
 
   const handleStartProcessing = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (batchItems.length > 0) {
+      await handleStartBatchProcessing();
+      return;
+    }
     if (!selectedFile) {
       addToast({
         type: 'warning',
@@ -646,37 +856,163 @@ export default function UploadVideoPage() {
                   </div>
                 )}
               </div>
-            ) : (
-              <label
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragActive(true);
-                }}
-                onDragLeave={() => setDragActive(false)}
-                onDrop={handleDrop}
-                className={`aspect-video flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center cursor-pointer transition-all ${
-                  dragActive
-                    ? 'border-violet-400 bg-violet-500/15 shadow-[0_0_30px_-8px_rgba(139,92,246,0.5)]'
-                    : 'border-white/15 hover:border-violet-500/60 bg-[#090b13]/80'
-                }`}
-              >
+            ) : batchItems.length > 0 ? (
+              <div className="space-y-3">
                 <input
-                  ref={fileInputRef}
+                  ref={folderInputRef}
                   type="file"
-                  accept=".mp4,.mov,.mkv,.webm,video/mp4,video/quicktime,video/x-matroska,video/webm"
-                  onChange={handleFileChange}
+                  {...({ webkitdirectory: '', directory: '' } as any)}
+                  multiple
+                  onChange={handleFolderChange}
                   className="hidden"
                 />
-                <div className="w-12 h-12 rounded-2xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center mb-3">
-                  <UploadCloud className="w-6 h-6 text-violet-300" />
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/[0.08]">
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-violet-400" />
+                    <span className="text-sm font-semibold text-white">
+                      Hàng đợi thư mục ({batchItems.length} video)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={batchRunning}
+                      onClick={() => folderInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-[11px] font-medium text-violet-200 disabled:opacity-40 transition"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Thêm thư mục</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={batchRunning}
+                      onClick={handleClearBatch}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-rose-500/20 border border-white/10 text-[11px] text-zinc-300 hover:text-rose-200 disabled:opacity-40 transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Xóa</span>
+                    </button>
+                  </div>
                 </div>
-                <p className="text-sm font-semibold text-white">
-                  Chọn video hoặc kéo-thả vào đây
-                </p>
-                <p className="text-xs text-zinc-400 mt-1.5 max-w-xs leading-relaxed">
-                  Hỗ trợ .MP4, .MOV, .MKV, .WEBM (tối đa 2GB). Tự động xem trước &amp; tải nền ngay lập tức.
-                </p>
-              </label>
+
+                <div className="max-h-[320px] overflow-y-auto space-y-2 pr-1">
+                  {batchItems.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-white/[0.08] bg-[#090b13]/90 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-mono text-zinc-500 shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <FileVideo className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          <span className="text-xs font-medium text-zinc-100 truncate">
+                            {item.file.name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10px] font-mono text-zinc-500">
+                            {(item.file.size / (1024 * 1024)).toFixed(1)} MB
+                          </span>
+                          {item.status === 'QUEUED' && item.videoId ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                router.push(`/pipeline/progress?videoId=${encodeURIComponent(item.videoId!)}`)
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-medium text-emerald-300 hover:bg-emerald-500/25 transition"
+                            >
+                              <span>Theo dõi</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </button>
+                          ) : item.status === 'UPLOADING' ? (
+                            <span className="text-[10px] font-mono text-violet-300">
+                              {item.percent}%
+                            </span>
+                          ) : item.status === 'ERROR' ? (
+                            <span className="text-[10px] text-rose-400 font-medium">Lỗi</span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={batchRunning}
+                              onClick={() => handleRemoveBatchItem(item.id)}
+                              className="p-0.5 text-zinc-500 hover:text-rose-400 disabled:opacity-40"
+                              title="Xóa khỏi hàng đợi"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {(item.status === 'UPLOADING' || item.status === 'QUEUED') && (
+                        <Progress value={item.percent} className="h-1.5" />
+                      )}
+                      {item.error && (
+                        <p className="text-[11px] text-rose-300 truncate">{item.error}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-start gap-2 p-2.5 rounded-xl bg-violet-500/10 border border-violet-500/25 text-[11px] text-violet-200">
+                  <Info className="w-4 h-4 text-violet-400 shrink-0 mt-0.5" />
+                  <span>
+                    Máy chủ tự động chạy hàng đợi <strong>FIFO tuần tự 1 video/lần</strong> để chống tràn RAM/GPU, hiển thị Token AI cho từng video và tự đẩy kết quả lên Cloudinary.
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  {...({ webkitdirectory: '', directory: '' } as any)}
+                  multiple
+                  onChange={handleFolderChange}
+                  className="hidden"
+                />
+                <label
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={handleDrop}
+                  className={`aspect-video flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center cursor-pointer transition-all ${
+                    dragActive
+                      ? 'border-violet-400 bg-violet-500/15 shadow-[0_0_30px_-8px_rgba(139,92,246,0.5)]'
+                      : 'border-white/15 hover:border-violet-500/60 bg-[#090b13]/80'
+                  }`}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept=".mp4,.mov,.mkv,.webm,video/mp4,video/quicktime,video/x-matroska,video/webm"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <div className="w-12 h-12 rounded-2xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center mb-3">
+                    <UploadCloud className="w-6 h-6 text-violet-300" />
+                  </div>
+                  <p className="text-sm font-semibold text-white">
+                    Chọn 1 hoặc nhiều video — hoặc kéo-thả vào đây
+                  </p>
+                  <p className="text-xs text-zinc-400 mt-1.5 max-w-xs leading-relaxed">
+                    Hỗ trợ .MP4, .MOV, .MKV, .WEBM (tối đa 2GB/tệp). Chọn 1 tệp để xem trước tức thì, hoặc chọn nhiều tệp để chạy hàng đợi FIFO.
+                  </p>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-xs font-semibold text-violet-200 transition"
+                >
+                  <FolderOpen className="w-4 h-4 text-violet-300" />
+                  <span>Chọn cả thư mục nhiều video (Xử lý hàng loạt FIFO)</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -687,13 +1023,14 @@ export default function UploadVideoPage() {
           >
             <div className="space-y-1.5">
               <Label htmlFor="upload-title">
-                Tiêu đề dự án <span className="text-rose-400">*</span>
+                Tiêu đề dự án {batchItems.length === 0 && <span className="text-rose-400">*</span>}
               </Label>
               <Input
                 id="upload-title"
                 type="text"
-                required
-                value={title}
+                required={batchItems.length === 0}
+                disabled={batchItems.length > 0}
+                value={batchItems.length > 0 ? `Tự động đặt theo tên từng video (${batchItems.length} tệp)` : title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Tự động điền theo tên tệp video bạn tải lên..."
               />
@@ -765,10 +1102,30 @@ export default function UploadVideoPage() {
 
             <ShimmerButton
               type="submit"
-              disabled={startingPipeline || !selectedFile}
+              disabled={
+                batchItems.length > 0
+                  ? batchRunning || batchItems.every((it) => it.status === 'QUEUED')
+                  : startingPipeline || !selectedFile
+              }
               className="w-full py-3.5 disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              {startingPipeline ? (
+              {batchItems.length > 0 ? (
+                batchRunning ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>Đang đẩy hàng loạt video vào hàng đợi FIFO...</span>
+                  </>
+                ) : (
+                  <>
+                    <Layers className="w-4 h-4 shrink-0" />
+                    <span>
+                      {batchItems.every((it) => it.status === 'QUEUED')
+                        ? `Đã đưa đủ ${batchItems.length} video vào hàng đợi máy chủ`
+                        : `Bắt đầu xử lý hàng loạt (${batchItems.filter((it) => it.status !== 'QUEUED').length} video)`}
+                    </span>
+                  </>
+                )
+              ) : startingPipeline ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                   <span>

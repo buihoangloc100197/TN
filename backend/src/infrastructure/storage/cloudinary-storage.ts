@@ -261,6 +261,36 @@ export class CloudinaryStorageAdapter {
     }
   }
 
+  private cachedNvencAvailable: boolean | null = null;
+
+  private async isNvencAvailable(): Promise<boolean> {
+    if (this.cachedNvencAvailable !== null) {
+      return this.cachedNvencAvailable;
+    }
+    try {
+      await execFileAsync(
+        ffmpegStaticPath,
+        [
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'color=c=black:s=256x144:d=0.2',
+          '-c:v',
+          'h264_nvenc',
+          '-f',
+          'null',
+          '-',
+        ],
+        { timeout: 8000 }
+      );
+      this.cachedNvencAvailable = true;
+    } catch {
+      this.cachedNvencAvailable = false;
+    }
+    return this.cachedNvencAvailable;
+  }
+
   public async compressMediaForCloud(
     inputPath: string,
     maxBytes = this.maxVideoBytes
@@ -291,6 +321,8 @@ export class CloudinaryStorageAdapter {
       );
     };
 
+    const useNvenc = !AUDIO_EXTS.has(ext) && (await this.isNvencAvailable());
+
     const runVideoCompress = async (safetyRatio: number) => {
       const targetBytes = Math.floor(maxBytes * safetyRatio);
       const audioKbps = durationSec <= 1800 ? 128 : durationSec <= 5400 ? 96 : 64;
@@ -299,40 +331,58 @@ export class CloudinaryStorageAdapter {
       const maxShortSide = videoKbps < 850 ? 480 : videoKbps < 2200 ? 720 : 1080;
       const scaleFilter = `scale=w='if(gte(iw,ih),-2,min(iw,${maxShortSide}))':h='if(gte(iw,ih),min(ih,${maxShortSide}),-2)'`;
 
-      await execFileAsync(
-        ffmpegStaticPath,
-        [
-          '-y',
-          '-i',
-          inputPath,
-          '-map',
-          '0:v:0',
-          '-map',
-          '0:a:0?',
-          '-vf',
-          scaleFilter,
-          '-c:v',
-          'libx264',
-          '-preset',
-          'veryfast',
-          '-b:v',
-          `${videoKbps}k`,
-          '-maxrate',
-          `${Math.floor(videoKbps * 1.15)}k`,
-          '-bufsize',
-          `${Math.floor(videoKbps * 2)}k`,
-          '-pix_fmt',
-          'yuv420p',
-          '-c:a',
-          'aac',
-          '-b:a',
-          `${audioKbps}k`,
-          '-movflags',
-          '+faststart',
-          tempPath,
-        ],
-        { timeout: 1_800_000, maxBuffer: 24 * 1024 * 1024 }
-      );
+      const buildArgs = (encoder: 'h264_nvenc' | 'libx264') => [
+        '-y',
+        '-i',
+        inputPath,
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        '-vf',
+        scaleFilter,
+        ...(encoder === 'h264_nvenc'
+          ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr']
+          : ['-c:v', 'libx264', '-preset', 'veryfast']),
+        '-b:v',
+        `${videoKbps}k`,
+        '-maxrate',
+        `${Math.floor(videoKbps * 1.15)}k`,
+        '-bufsize',
+        `${Math.floor(videoKbps * 2)}k`,
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        `${audioKbps}k`,
+        '-movflags',
+        '+faststart',
+        tempPath,
+      ];
+
+      if (useNvenc) {
+        try {
+          await execFileAsync(ffmpegStaticPath, buildArgs('h264_nvenc'), {
+            timeout: 1_800_000,
+            maxBuffer: 24 * 1024 * 1024,
+          });
+          return;
+        } catch {
+          if (fs.existsSync(tempPath)) {
+            try {
+              fs.unlinkSync(tempPath);
+            } catch {
+              // ignore cleanup
+            }
+          }
+        }
+      }
+
+      await execFileAsync(ffmpegStaticPath, buildArgs('libx264'), {
+        timeout: 1_800_000,
+        maxBuffer: 24 * 1024 * 1024,
+      });
     };
 
     try {

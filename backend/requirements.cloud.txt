@@ -1,0 +1,14 @@
+# ==============================================================================
+# ZOREN AI Backend — Cloud Lite Python Requirements (Dokploy / AWS t3a.large)
+# ==============================================================================
+# Chi cai thu vien cuc nhe (~80 MB) de chay Cloud API (Gemini / Groq Whisper)
+# + Edge-TTS + FFmpeg. TUYET DOI KHONG cai torch, demucs, onnxruntime,
+# rapidocr, opencv, faster-whisper, f5-tts tren server 8GB RAM chia se.
+# ==============================================================================
+numpy>=1.26.4,<2.3.0
+scipy>=1.13.0,<1.16.0
+soundfile>=0.12.1
+SpeechRecognition>=3.10.4
+deep-translator>=1.11.4
+edge-tts>=6.1.12
+requests>=2.32.3

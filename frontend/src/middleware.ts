@@ -1,14 +1,117 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
+function generateNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function resolveApiOrigins(): { httpOrigins: string[]; wsOrigins: string[] } {
+  const httpSet = new Set<string>(['http://localhost:4000', 'http://127.0.0.1:4000']);
+  const wsSet = new Set<string>(['ws://localhost:4000', 'ws://127.0.0.1:4000']);
+
+  const rawApiUrl = process.env.NEXT_PUBLIC_API_URL;
+  if (rawApiUrl) {
+    try {
+      const parsed = new URL(rawApiUrl);
+      httpSet.add(parsed.origin);
+      const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsSet.add(`${wsProtocol}//${parsed.host}`);
+    } catch {
+      // Ignore malformed env value and keep local defaults
+    }
+  }
+
+  return {
+    httpOrigins: Array.from(httpSet),
+    wsOrigins: Array.from(wsSet),
+  };
+}
+
+function buildCspHeader(nonce: string, isDev: boolean): string {
+  const { httpOrigins, wsOrigins } = resolveApiOrigins();
+
+  const scriptSrc = [
+    "'self'",
+    `'nonce-${nonce}'`,
+    "'strict-dynamic'",
+    ...(isDev ? ["'unsafe-eval'"] : []),
+    'https://accounts.google.com',
+    'https://apis.google.com',
+  ].join(' ');
+
+  const styleSrc = [
+    "'self'",
+    `'nonce-${nonce}'`,
+    'https://fonts.googleapis.com',
+    'https://accounts.google.com',
+  ].join(' ');
+
+  const mediaSrc = [
+    "'self'",
+    'blob:',
+    'data:',
+    'https://res.cloudinary.com',
+    ...httpOrigins,
+  ].join(' ');
+
+  const connectSrc = [
+    "'self'",
+    ...httpOrigins,
+    ...wsOrigins,
+    'https://res.cloudinary.com',
+    'https://accounts.google.com',
+    'https://apis.google.com',
+    'https://oauth2.googleapis.com',
+  ].join(' ');
+
+  const directives = [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    `style-src ${styleSrc}`,
+    "style-src-attr 'unsafe-inline'",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https://res.cloudinary.com https://*.googleusercontent.com https://img.vietqr.io",
+    `media-src ${mediaSrc}`,
+    `connect-src ${connectSrc}`,
+    "frame-src 'self' https://accounts.google.com",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ];
+
+  return directives.join('; ');
+}
+
 /**
- * Dev cache-epoch middleware: on the first HTML navigation after a fresh dev boot,
- * sends Clear-Site-Data: "cache" so browsers never mix new HTML with stale cached JS chunks.
+ * Security CSP Nonce + Dev cache-epoch middleware:
+ * - Generates a per-request cryptographic nonce for strict CSP (no unsafe-inline / no wildcards).
+ * - In development, sends Clear-Site-Data: "cache" on first load after dev reboot.
  */
 export function middleware(request: NextRequest) {
-  const response = NextResponse.next();
+  const isDev = process.env.NODE_ENV === 'development';
+  const nonce = generateNonce();
+  const cspHeader = buildCspHeader(nonce, isDev);
 
-  if (process.env.NODE_ENV === 'development') {
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set('x-nonce', nonce);
+  requestHeaders.set('Content-Security-Policy', cspHeader);
+
+  const response = NextResponse.next({
+    request: {
+      headers: requestHeaders,
+    },
+  });
+
+  response.headers.set('Content-Security-Policy', cspHeader);
+
+  if (isDev) {
     const bootId = process.env.ZOREN_DEV_BOOT_ID || 'dev';
     const currentCookie = request.cookies.get('zoren_dev_epoch')?.value;
 

@@ -64,5 +64,16 @@ test_*.wav
 scratch_*.mp3
 scratch_*.wav
 frame_*.jpg
-Data/
+Data/*
+!Data/co-so-du-lieu-saas-ai.sql
 *.sql
+!Data/co-so-du-lieu-saas-ai.sql
+
+# Windows .exe build artifacts
+dist_exe/
+packaging/build/
+packaging/*.spec
+
+# Security scan reports (ZAP)
+ZAP/
+zap-report.*

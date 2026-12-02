@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { Be_Vietnam_Pro } from 'next/font/google';
-import { MantineProvider, createTheme } from '@mantine/core';
 import '@mantine/core/styles.css';
-import { MotionProvider } from '@/components/providers/MotionProvider';
+import { AppProviders } from '@/components/providers/AppProviders';
 import './globals.css';
 
 const beVietnamPro = Be_Vietnam_Pro({
@@ -10,26 +10,6 @@ const beVietnamPro = Be_Vietnam_Pro({
   weight: ['400', '500', '600', '700'],
   variable: '--font-sans',
   display: 'swap',
-});
-
-const mantineTheme = createTheme({
-  primaryColor: 'violet',
-  fontFamily: 'var(--font-sans), Be Vietnam Pro, system-ui, sans-serif',
-  defaultRadius: 'lg',
-  colors: {
-    dark: [
-      '#f4f4f8',
-      '#a1a1aa',
-      '#71717a',
-      '#52525b',
-      '#27272a',
-      '#18181b',
-      '#111320',
-      '#0b0d17',
-      '#06070d',
-      '#040509',
-    ],
-  },
 });
 
 export const metadata: Metadata = {
@@ -48,15 +28,15 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const nonce = headers().get('x-nonce') || undefined;
+
   return (
     <html lang="vi" className={`dark ${beVietnamPro.variable}`} suppressHydrationWarning>
       <body
         suppressHydrationWarning
         className="font-sans antialiased bg-[#06070d] text-zinc-100 selection:bg-violet-500/80 selection:text-white"
       >
-        <MantineProvider theme={mantineTheme} forceColorScheme="dark">
-          <MotionProvider>{children}</MotionProvider>
-        </MantineProvider>
+        <AppProviders nonce={nonce}>{children}</AppProviders>
       </body>
     </html>
   );

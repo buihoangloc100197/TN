@@ -18,21 +18,34 @@ async function bootstrap() {
   // SKILL 14: Kích hoạt Graceful Shutdown hooks cho SIGINT và SIGTERM (loại trừ SIGHUP để tránh sập ngầm trên Windows)
   app.enableShutdownHooks(['SIGINT', 'SIGTERM']);
 
-  // Tắt ETag và gắn Cache-Control: no-store toàn cục để trình duyệt nhấn F5 luôn lấy trạng thái mới nhất từ Server
+  // Tắt ETag, ẩn X-Powered-By (chống lộ framework) và gắn OWASP Security Headers + Cache-Control: no-store
+  const isProd = (process.env.NODE_ENV || '').toLowerCase() === 'production';
   const expressApp = app.getHttpAdapter().getInstance();
   if (expressApp && typeof expressApp.set === 'function') {
     expressApp.set('etag', false);
+    expressApp.disable('x-powered-by');
   }
   app.use((_req: any, res: any, next: () => void) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     res.setHeader('Surrogate-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
+    );
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
   // Cấu hình CORS nghiêm ngặt theo danh sách domain FRONTEND_ORIGIN (hỗ trợ nhiều domain phân tách bằng dấu phẩy khi deploy)
-  const isProd = (process.env.NODE_ENV || '').toLowerCase() === 'production';
   const configuredOrigins = (process.env.FRONTEND_ORIGIN || '')
     .split(',')
     .map((o) => o.trim().replace(/\/+$/, ''))

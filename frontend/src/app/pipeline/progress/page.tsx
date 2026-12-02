@@ -144,6 +144,15 @@ function PipelineProgressContent() {
   const [liveSegments, setLiveSegments] = useState<any[]>([]);
   const [liveLogs, setLiveLogs] = useState<LiveLogEntry[]>([]);
   const [stepDetails, setStepDetails] = useState<Record<string, StepActivityMeta>>({});
+  const [tokenUsage, setTokenUsage] = useState<{
+    promptTokens: number;
+    outputTokens: number;
+    thoughtTokens?: number;
+    totalTokens: number;
+    apiCalls: number;
+    models?: string[];
+  } | null>(null);
+  const [queueInfo, setQueueInfo] = useState<{ position: number; length: number } | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
 
   const appendLiveLog = useCallback((entry: LiveLogEntry) => {
@@ -311,6 +320,15 @@ function PipelineProgressContent() {
             }
           }
 
+          if (v.liveProgress?.tokenUsage) {
+            setTokenUsage(v.liveProgress.tokenUsage);
+          }
+          if (v.liveProgress?.queuePosition && v.liveProgress?.queueLength) {
+            setQueueInfo({
+              position: Number(v.liveProgress.queuePosition),
+              length: Number(v.liveProgress.queueLength),
+            });
+          }
           if (v.extractedVocalStreamUrl) setExtractedVocalUrl(v.extractedVocalStreamUrl);
           if (v.extractedBgmStreamUrl) setExtractedBgmUrl(v.extractedBgmStreamUrl);
           if (v.dubbedVoiceStreamUrl) setDubbedVoiceUrl(v.dubbedVoiceStreamUrl);
@@ -445,6 +463,8 @@ function PipelineProgressContent() {
       setExtractedBgmUrl(null);
       setDubbedVoiceUrl(null);
       setLiveSegments([]);
+      setTokenUsage(null);
+      setQueueInfo(null);
 
       if (activeLocalPreview?.videoId === videoId) {
         lastBoundSourceKeyRef.current = `local-blob:${videoId}`;
@@ -501,6 +521,13 @@ function PipelineProgressContent() {
         if (payload.extractedBgmStreamUrl) setExtractedBgmUrl(payload.extractedBgmStreamUrl);
         if (payload.dubbedVoiceStreamUrl) setDubbedVoiceUrl(payload.dubbedVoiceStreamUrl);
         if (Array.isArray(payload.segments)) setLiveSegments(payload.segments);
+        if (payload.tokenUsage) setTokenUsage(payload.tokenUsage);
+        if (payload.queuePosition && payload.queueLength) {
+          setQueueInfo({
+            position: Number(payload.queuePosition),
+            length: Number(payload.queueLength),
+          });
+        }
 
         if (payload.status === 'DANG_XU_LY') {
           activeProcessingVideoRef.current = videoId;
@@ -994,6 +1021,32 @@ function PipelineProgressContent() {
                   >
                     {syncMeta.label}
                   </span>
+                </div>
+
+                {/* Hiển thị số Token AI thực tế đang sử dụng cho video này */}
+                <div className="sm:col-span-3 pt-2 mt-1 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-2 text-zinc-300">
+                    <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="text-zinc-400">Token AI đã dùng cho video này:</span>
+                    <strong className="text-amber-300 font-semibold tabular-nums">
+                      {tokenUsage
+                        ? `${tokenUsage.totalTokens.toLocaleString('vi-VN')} token`
+                        : statusText === 'DANG_XU_LY'
+                        ? '0 token (AI nội bộ)'
+                        : 'Chờ chạy'}
+                    </strong>
+                    {tokenUsage && tokenUsage.apiCalls > 0 && (
+                      <span className="text-[11px] text-zinc-400 tabular-nums">
+                        (In: {tokenUsage.promptTokens.toLocaleString('vi-VN')} • Out:{' '}
+                        {tokenUsage.outputTokens.toLocaleString('vi-VN')} • {tokenUsage.apiCalls} lượt gọi)
+                      </span>
+                    )}
+                  </div>
+                  {queueInfo && queueInfo.length > 1 && statusText === 'DANG_CHO_HANG_DOI' && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 text-[11px] font-medium">
+                      Hàng đợi thư mục: vị trí #{queueInfo.position}/{queueInfo.length}
+                    </span>
+                  )}
                 </div>
               </div>
 

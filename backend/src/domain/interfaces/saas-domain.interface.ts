@@ -5,6 +5,15 @@ export interface AuthenticatedUserContext {
   sessionToken: string;
 }
 
+export interface TokenUsageSnapshot {
+  promptTokens: number;
+  outputTokens: number;
+  thoughtTokens?: number;
+  totalTokens: number;
+  apiCalls: number;
+  models?: string[];
+}
+
 export interface PipelineProgressPayload {
   videoId: string;
   status: string;
@@ -16,6 +25,9 @@ export interface PipelineProgressPayload {
   doneCount?: number;
   totalCount?: number;
   unitLabel?: string;
+  queuePosition?: number;
+  queueLength?: number;
+  tokenUsage?: TokenUsageSnapshot;
   timestamp?: string;
   detectedSourceLang?: string;
   hasOriginalSub?: boolean;

@@ -18,7 +18,16 @@ const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.mov', '.mkv', '.webm']);
 
 @Controller('storage')
 export class StorageController {
-  private static readonly MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // Giới hạn tối đa 2GB/video
+  private static getMaxUploadMb(): number {
+    const raw = Number(process.env.MAX_UPLOAD_MB || '');
+    if (Number.isFinite(raw) && raw > 0) return Math.round(raw);
+    const isCloudLite = /^(1|true|yes|on)$/i.test(String(process.env.ZOREN_CLOUD_LITE || '').trim());
+    return isCloudLite ? 50 : 2048; // Cloud Lite: 50MB; Local: 2GB
+  }
+
+  private static getMaxUploadBytes(): number {
+    return StorageController.getMaxUploadMb() * 1024 * 1024;
+  }
 
   constructor(private readonly mediaStorage: MediaStorageService) {}
 
@@ -48,8 +57,10 @@ export class StorageController {
     }
 
     if (Buffer.isBuffer((req as any).body) && (req as any).body.length > 0) {
-      if ((req as any).body.length > StorageController.MAX_UPLOAD_BYTES) {
-        throw new BadRequestException({ message: 'Dung lượng tệp vượt quá giới hạn 2GB.' });
+      if ((req as any).body.length > StorageController.getMaxUploadBytes()) {
+        throw new BadRequestException({
+          message: `Dung lượng tệp vượt quá giới hạn cho phép (${StorageController.getMaxUploadMb()} MB).`,
+        });
       }
       await fs.promises.writeFile(diskPath, (req as any).body);
       return res.status(200).json({
@@ -79,11 +90,11 @@ export class StorageController {
 
       req.on('data', (chunk: Buffer) => {
         bytesWritten += chunk.length;
-        if (bytesWritten > StorageController.MAX_UPLOAD_BYTES) {
+        if (bytesWritten > StorageController.getMaxUploadBytes()) {
           req.destroy();
           failOnce(
             new BadRequestException({
-              message: 'Dung lượng tệp vượt quá giới hạn cho phép (2GB).',
+              message: `Dung lượng tệp vượt quá giới hạn cho phép (${StorageController.getMaxUploadMb()} MB).`,
             })
           );
         }

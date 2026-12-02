@@ -13,17 +13,18 @@ const { CloudinaryStorageAdapter } = require(path.join(
   'cloudinary-storage.js'
 ));
 
-const SYNC_SUBDIRS = [
-  'raw-videos',
+const PROCESSED_SUBDIRS = [
   'processed-videos',
   'extracted-audio',
   'dubbed-audio',
   'subtitles',
 ];
+const ALL_SUBDIRS = ['raw-videos', ...PROCESSED_SUBDIRS];
 
-function collectLocalAssets(storageRoot) {
+function collectLocalAssets(storageRoot, includeRaw) {
+  const dirs = includeRaw ? ALL_SUBDIRS : PROCESSED_SUBDIRS;
   const results = [];
-  for (const sub of SYNC_SUBDIRS) {
+  for (const sub of dirs) {
     const dir = path.join(storageRoot, sub);
     if (!fs.existsSync(dir)) continue;
     const stack = [dir];
@@ -66,27 +67,40 @@ async function main() {
     process.exit(1);
   }
 
-  if (args.has('--sync')) {
-    const assets = collectLocalAssets(storageRoot);
-    console.log(`[Sync] Tìm thấy ${assets.length} tệp trong backend/storage/...`);
+  if (args.has('--sync') || args.has('--processed')) {
+    const includeRaw = args.has('--all');
+    const assets = collectLocalAssets(storageRoot, includeRaw);
+    console.log(
+      `[Sync] Tìm thấy ${assets.length} tệp (${includeRaw ? 'bao gồm raw-videos' : 'video đã xử lý + audio + phụ đề'}) trong backend/storage/...`
+    );
     let okCount = 0;
     let skipCount = 0;
+    let errCount = 0;
     for (const item of assets) {
       if (!args.has('--force') && adapter.getRecord(item.storageKey)?.secureUrl) {
         skipCount += 1;
         continue;
       }
+      const mb = (fs.statSync(item.fullPath).size / (1024 * 1024)).toFixed(1);
+      console.log(`  [UP] ${item.storageKey} (${mb} MB)...`);
       try {
-        const rec = await adapter.uploadLocalFile(item.storageKey, item.fullPath);
+        const rec = await adapter.uploadLocalFile(item.storageKey, item.fullPath, {
+          compressIfOversize: true,
+        });
         if (rec) {
           okCount += 1;
-          console.log(`  [OK] ${item.storageKey} -> ${rec.secureUrl}`);
+          const upMb = (rec.bytes / (1024 * 1024)).toFixed(2);
+          console.log(
+            `  [OK] ${item.storageKey} -> ${upMb} MB${rec.compressedForCloud ? ' (đã nén)' : ''} | ${rec.secureUrl}`
+          );
         }
       } catch (err) {
+        errCount += 1;
         console.error(`  [ERR] ${item.storageKey}:`, err?.message || err);
       }
     }
-    console.log(`[Sync Done] Uploaded: ${okCount}, Skipped(existing): ${skipCount}`);
+    console.log(`[Sync Done] Uploaded: ${okCount}, Skipped(existing): ${skipCount}, Errors: ${errCount}`);
+    if (errCount > 0) process.exit(1);
   }
 }
 

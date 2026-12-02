@@ -11,9 +11,22 @@ import {
   PaymentRealtimePayload,
 } from '../../domain/interfaces/saas-domain.interface';
 
+function resolveSocketCorsOrigins(): string[] {
+  const isProd = (process.env.NODE_ENV || '').toLowerCase() === 'production';
+  const configured = (process.env.FRONTEND_ORIGIN || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const allowed = isProd
+    ? configured
+    : Array.from(new Set([...configured, 'http://localhost:3000', 'http://127.0.0.1:3000']));
+  return allowed.length > 0 ? allowed : ['http://localhost:3000'];
+}
+
 @WebSocketGateway({
   cors: {
-    origin: '*',
+    origin: resolveSocketCorsOrigins(),
+    credentials: true,
   },
 })
 export class ProgressGateway {
@@ -25,7 +38,11 @@ export class ProgressGateway {
     @MessageBody() data: { videoId: string },
     @ConnectedSocket() client: Socket
   ) {
-    if (data?.videoId) {
+    if (
+      data?.videoId &&
+      typeof data.videoId === 'string' &&
+      /^[a-zA-Z0-9_-]{4,80}$/.test(data.videoId)
+    ) {
       client.join(`video:${data.videoId}`);
     }
   }
@@ -35,7 +52,11 @@ export class ProgressGateway {
     @MessageBody() data: { checkoutToken?: string },
     @ConnectedSocket() client: Socket
   ) {
-    if (data?.checkoutToken && typeof data.checkoutToken === 'string') {
+    if (
+      data?.checkoutToken &&
+      typeof data.checkoutToken === 'string' &&
+      /^[a-zA-Z0-9_-]{6,128}$/.test(data.checkoutToken)
+    ) {
       client.join(`payment_token:${data.checkoutToken}`);
     }
   }
