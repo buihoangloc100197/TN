@@ -1,7 +1,7 @@
 'use client';
 
-import React from 'react';
-import { Search, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Search, ArrowUpDown } from 'lucide-react';
 import { Input, Select, Button } from '@/components/ui/shadcn';
 import { cn } from '@/lib/utils';
 
@@ -25,11 +25,11 @@ interface DataTableControlsProps {
     options: FilterOption[];
     onChange: (val: string) => void;
   }[];
-  sortBy: string;
-  onSortByChange: (val: string) => void;
-  sortOptions: SortOption[];
-  sortOrder: 'ASC' | 'DESC';
-  onSortOrderChange: (val: 'ASC' | 'DESC') => void;
+  sortBy?: string;
+  onSortByChange?: (val: string) => void;
+  sortOptions?: SortOption[];
+  sortOrder?: 'ASC' | 'DESC';
+  onSortOrderChange?: (val: 'ASC' | 'DESC') => void;
   page: number;
   pageSize: number; // 0 = Tất cả, 10, 20, 50
   totalRecords: number;
@@ -37,15 +37,30 @@ interface DataTableControlsProps {
   onPageSizeChange: (newSize: number) => void;
 }
 
+function buildPageRange(current: number, total: number): Array<number | 'dots'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | 'dots'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+
+  if (start > 2) pages.push('dots');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push('dots');
+  pages.push(total);
+  return pages;
+}
+
 export function DataTableControls({
   search,
   onSearchChange,
-  searchPlaceholder = 'Nhập từ khóa tìm kiếm...',
+  searchPlaceholder = 'Tìm kiếm nhanh...',
   filters = [],
   sortBy,
   onSortByChange,
-  sortOptions,
-  sortOrder,
+  sortOptions = [],
+  sortOrder = 'DESC',
   onSortOrderChange,
   page,
   pageSize,
@@ -55,10 +70,29 @@ export function DataTableControls({
 }: DataTableControlsProps) {
   const effectivePageSize = pageSize <= 0 ? Math.max(totalRecords, 1) : pageSize;
   const totalPages = pageSize <= 0 ? 1 : Math.max(1, Math.ceil(totalRecords / effectivePageSize));
+  const [jumpInput, setJumpInput] = useState(String(page));
+
+  useEffect(() => {
+    setJumpInput(String(page));
+  }, [page]);
+
+  const pageNumbers = useMemo(() => buildPageRange(page, totalPages), [page, totalPages]);
+
+  const handleJumpSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = Number(jumpInput);
+    if (!Number.isNaN(target) && target >= 1) {
+      const clamped = Math.min(totalPages, Math.max(1, Math.floor(target)));
+      onPageChange(clamped);
+      setJumpInput(String(clamped));
+    } else {
+      setJumpInput(String(page));
+    }
+  };
 
   return (
     <div className="space-y-3">
-      {/* Thanh công cụ Tìm kiếm, Lọc và Sắp xếp */}
+      {/* Thanh công cụ Tìm kiếm nhanh, Lọc và Sắp xếp */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-xl p-3.5 shadow-lg">
         <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
           <div className="relative flex-1 min-w-[220px] max-w-sm">
@@ -96,36 +130,38 @@ export function DataTableControls({
           ))}
         </div>
 
-        {/* Sắp xếp */}
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-zinc-400 hidden sm:inline">Sắp xếp:</span>
-          <Select
-            value={sortBy}
-            onChange={(e) => onSortByChange(e.target.value)}
-            aria-label="Tiêu chí sắp xếp"
-            className="w-auto min-w-[155px]"
-          >
-            {sortOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </Select>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => onSortOrderChange(sortOrder === 'ASC' ? 'DESC' : 'ASC')}
-            className="h-10 rounded-2xl px-3.5 bg-white/[0.04] border-white/[0.09] hover:border-violet-500/40"
-            title="Đổi thứ tự sắp xếp"
-          >
-            <ArrowUpDown className="w-3.5 h-3.5 text-violet-400" />
-            <span>{sortOrder === 'ASC' ? 'Tăng dần' : 'Giảm dần'}</span>
-          </Button>
-        </div>
+        {/* Sắp xếp (nếu có) */}
+        {sortOptions.length > 0 && sortBy && onSortByChange && onSortOrderChange && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-zinc-400 hidden sm:inline">Sắp xếp:</span>
+            <Select
+              value={sortBy}
+              onChange={(e) => onSortByChange(e.target.value)}
+              aria-label="Tiêu chí sắp xếp"
+              className="w-auto min-w-[155px]"
+            >
+              {sortOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onSortOrderChange(sortOrder === 'ASC' ? 'DESC' : 'ASC')}
+              className="h-10 rounded-2xl px-3.5 bg-white/[0.04] border-white/[0.09] hover:border-violet-500/40"
+              title="Đổi thứ tự sắp xếp"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-violet-400" />
+              <span>{sortOrder === 'ASC' ? 'Tăng dần' : 'Giảm dần'}</span>
+            </Button>
+          </div>
+        )}
       </div>
 
-      {/* Thanh Phân trang: 10, 20, 50, Tất cả */}
+      {/* Thanh Phân trang chuẩn: <<  1  2  3  >>  + Ô nhập số trang cần đến */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-zinc-400">
         <div className="flex flex-wrap items-center gap-2">
           <span>Hiển thị:</span>
@@ -158,38 +194,76 @@ export function DataTableControls({
             })}
           </div>
           <span className="ml-1">
-            Tổng cộng <strong className="text-zinc-200 font-semibold">{totalRecords}</strong> mục
+            Tổng <strong className="text-zinc-200 font-semibold">{totalRecords}</strong> mục
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span>
-            Trang <strong className="text-zinc-200 font-semibold">{page}</strong> / {totalPages}
-          </span>
-          <div className="flex items-center gap-1">
-            <Button
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Nút << (lùi 1 trang), số trang 1 2 3..., nút >> (tiến 1 trang) */}
+          <div className="inline-flex items-center gap-1 rounded-2xl bg-white/[0.03] border border-white/[0.08] p-1">
+            <button
               type="button"
-              variant="outline"
-              size="icon"
               disabled={page <= 1}
-              onClick={() => onPageChange(page - 1)}
-              aria-label="Trang trước"
-              className="w-8 h-8 rounded-full bg-white/[0.04] border-white/[0.08] hover:border-violet-400/50"
+              onClick={() => onPageChange(Math.max(1, page - 1))}
+              aria-label="Lùi 1 trang"
+              title="Lùi 1 trang"
+              className="px-2.5 h-8 rounded-xl font-bold text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
             >
-              <ChevronLeft className="w-4 h-4" />
-            </Button>
-            <Button
+              &lt;&lt;
+            </button>
+
+            {pageNumbers.map((item, idx) =>
+              item === 'dots' ? (
+                <span key={`dots-${idx}`} className="px-2 text-zinc-500 select-none">
+                  ...
+                </span>
+              ) : (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => onPageChange(item)}
+                  className={cn(
+                    'min-w-[32px] h-8 px-2 rounded-xl text-xs font-semibold transition-all',
+                    page === item
+                      ? 'bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 shadow-sm'
+                      : 'text-zinc-300 hover:bg-white/[0.08] hover:text-white'
+                  )}
+                >
+                  {item}
+                </button>
+              )
+            )}
+
+            <button
               type="button"
-              variant="outline"
-              size="icon"
               disabled={page >= totalPages}
-              onClick={() => onPageChange(page + 1)}
-              aria-label="Trang sau"
-              className="w-8 h-8 rounded-full bg-white/[0.04] border-white/[0.08] hover:border-violet-400/50"
+              onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+              aria-label="Tiến tới 1 trang"
+              title="Tiến tới 1 trang"
+              className="px-2.5 h-8 rounded-xl font-bold text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
             >
-              <ChevronRight className="w-4 h-4" />
-            </Button>
+              &gt;&gt;
+            </button>
           </div>
+
+          {/* Ô text nhập số trang cần đến */}
+          <form onSubmit={handleJumpSubmit} className="inline-flex items-center gap-1.5">
+            <span className="text-zinc-400 whitespace-nowrap">Đến trang:</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={jumpInput}
+              onChange={(e) => setJumpInput(e.target.value.replace(/[^0-9]/g, ''))}
+              aria-label="Nhập số trang cần đến"
+              className="w-14 h-8 px-2 rounded-xl bg-white/[0.05] border border-white/[0.12] text-center text-xs font-semibold text-white outline-none focus:border-cyan-400"
+            />
+            <button
+              type="submit"
+              className="h-8 px-2.5 rounded-xl bg-white/[0.06] hover:bg-cyan-500/20 border border-white/[0.1] hover:border-cyan-400/40 text-xs font-medium text-cyan-200 transition-colors"
+            >
+              Đi
+            </button>
+          </form>
         </div>
       </div>
     </div>

@@ -26,6 +26,9 @@ import {
   ChevronDown,
   ShieldCheck,
   Sparkles,
+  Film,
+  TrendingUp,
+  RotateCcw,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { formatRoleLabel, maskEmail } from '@/lib/formatters';
@@ -57,6 +60,9 @@ const PAGE_TITLES: Record<string, { group: string; title: string }> = {
   '/profile': { group: 'Dịch vụ & Tài khoản', title: 'Hồ sơ cá nhân' },
   '/settings/security': { group: 'Dịch vụ & Tài khoản', title: 'Bảo mật & Mật khẩu' },
   '/admin/users': { group: 'Quản trị hệ thống', title: 'Quản lý người dùng' },
+  '/admin/videos': { group: 'Quản trị hệ thống', title: 'Quản lý video đã tạo' },
+  '/admin/revenue': { group: 'Quản trị hệ thống', title: 'Doanh thu & Nạp tiền' },
+  '/admin/refunds': { group: 'Quản trị hệ thống', title: 'Hoàn trả Credit sự cố' },
   '/admin/tickets': { group: 'Quản trị hệ thống', title: 'Xử lý yêu cầu hỗ trợ' },
   '/admin/logs': { group: 'Quản trị hệ thống', title: 'Nhật ký hệ thống' },
 };
@@ -115,6 +121,9 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
 
   const adminNav = [
     { href: '/admin/users', label: 'Quản lý người dùng', icon: Users },
+    { href: '/admin/videos', label: 'Quản lý video', icon: Film },
+    { href: '/admin/revenue', label: 'Doanh thu & Nạp tiền', icon: TrendingUp },
+    { href: '/admin/refunds', label: 'Hoàn trả Credit sự cố', icon: RotateCcw },
     { href: '/admin/tickets', label: 'Yêu cầu hỗ trợ', icon: TicketCheck },
     { href: '/admin/logs', label: 'Nhật ký hệ thống', icon: Activity },
   ];
