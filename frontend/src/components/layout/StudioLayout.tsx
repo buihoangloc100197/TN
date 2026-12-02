@@ -69,10 +69,28 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
 
   useEffect(() => { hydrateAuth(); }, [hydrateAuth]);
   useEffect(() => { setMobileMenuOpen(false); }, [pathname]);
+  const isAdminAccount = user?.vai_tro === 'quan_tri_vien';
+
   useEffect(() => {
-    if (!isLoadingAuth && !user) router.push('/sign-in');
-    else if (!isLoadingAuth && user && requireAdmin && user.vai_tro !== 'quan_tri_vien') router.push('/dashboard');
-  }, [isLoadingAuth, user, requireAdmin, router]);
+    if (!isLoadingAuth && !user) {
+      router.push('/sign-in');
+    } else if (!isLoadingAuth && user && requireAdmin && user.vai_tro !== 'quan_tri_vien') {
+      router.push('/dashboard');
+    } else if (!isLoadingAuth && user && user.vai_tro === 'quan_tri_vien') {
+      const restrictedForAdmin = [
+        '/dashboard',
+        '/upload',
+        '/pipeline',
+        '/result',
+        '/pricing',
+        '/checkout',
+        '/billing',
+      ];
+      if (restrictedForAdmin.some((p) => pathname === p || pathname.startsWith(p + '/'))) {
+        router.replace('/admin/users');
+      }
+    }
+  }, [isLoadingAuth, user, requireAdmin, pathname, router]);
 
   const handleLogout = () => { clearSession(); router.push('/sign-in'); };
 
@@ -226,41 +244,8 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
 
       {/* Nav groups */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        <div className="space-y-1">
-          <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-widest px-3 mb-2">
-            Không gian làm việc
-          </p>
-          {workspaceNav.map((item) => (
-            <NavItem
-              key={item.href}
-              href={item.href}
-              label={item.label}
-              icon={item.icon}
-              active={isNavActive(item.href)}
-            />
-          ))}
-        </div>
-
-        <Separator />
-
-        <div className="space-y-1">
-          <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-widest px-3 mb-2">
-            Dịch vụ & Tài khoản
-          </p>
-          {accountNav.map((item) => (
-            <NavItem
-              key={item.href}
-              href={item.href}
-              label={item.label}
-              icon={item.icon}
-              active={isNavActive(item.href, item.matchPrefixes)}
-            />
-          ))}
-        </div>
-
-        {user?.vai_tro === 'quan_tri_vien' && (
+        {isAdminAccount ? (
           <>
-            <Separator />
             <div className="space-y-1">
               <p className="text-[10px] font-semibold text-amber-500/80 uppercase tracking-widest px-3 mb-2">
                 Quản trị hệ thống
@@ -276,40 +261,90 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
                 />
               ))}
             </div>
+
+            <Separator />
+
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-widest px-3 mb-2">
+                Tài khoản quản trị
+              </p>
+              <NavItem
+                href="/profile"
+                label="Hồ sơ & Bảo mật"
+                icon={UserCog}
+                active={isNavActive('/profile', ['/profile', '/settings/security'])}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-widest px-3 mb-2">
+                Không gian làm việc
+              </p>
+              {workspaceNav.map((item) => (
+                <NavItem
+                  key={item.href}
+                  href={item.href}
+                  label={item.label}
+                  icon={item.icon}
+                  active={isNavActive(item.href)}
+                />
+              ))}
+            </div>
+
+            <Separator />
+
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-widest px-3 mb-2">
+                Dịch vụ & Tài khoản
+              </p>
+              {accountNav.map((item) => (
+                <NavItem
+                  key={item.href}
+                  href={item.href}
+                  label={item.label}
+                  icon={item.icon}
+                  active={isNavActive(item.href, item.matchPrefixes)}
+                />
+              ))}
+            </div>
           </>
         )}
       </div>
 
-      {/* Footer — Mantine RingProgress Quota + User */}
+      {/* Footer — Mantine RingProgress Quota (chỉ hiển thị cho khách hàng) + User */}
       <div className="px-3 pt-3 border-t border-white/[0.06] space-y-3">
-        <div className="rounded-2xl bg-gradient-to-br from-violet-600/12 via-indigo-600/5 to-cyan-600/8 border border-violet-500/20 p-3 space-y-2.5">
-          <div className="flex items-center gap-3">
-            <RingProgress
-              size={52}
-              thickness={5}
-              roundCaps
-              sections={[{ value: quotaPercent, color: quotaPercent > 50 ? 'teal' : 'violet' }]}
-              label={
-                <span className="block text-center text-[10px] font-bold text-white">
-                  {quotaPercent}%
-                </span>
-              }
-            />
-            <div className="min-w-0 flex-1">
-              <p className="text-[11px] font-medium text-zinc-400 flex items-center gap-1">
-                <Zap className="w-3 h-3 text-violet-400" />
-                Thời lượng còn
-              </p>
-              <p className="text-sm font-bold text-white truncate">{quotaRemain} phút</p>
+        {!isAdminAccount && (
+          <div className="rounded-2xl bg-gradient-to-br from-violet-600/12 via-indigo-600/5 to-cyan-600/8 border border-violet-500/20 p-3 space-y-2.5">
+            <div className="flex items-center gap-3">
+              <RingProgress
+                size={52}
+                thickness={5}
+                roundCaps
+                sections={[{ value: quotaPercent, color: quotaPercent > 50 ? 'teal' : 'violet' }]}
+                label={
+                  <span className="block text-center text-[10px] font-bold text-white">
+                    {quotaPercent}%
+                  </span>
+                }
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-medium text-zinc-400 flex items-center gap-1">
+                  <Zap className="w-3 h-3 text-violet-400" />
+                  Thời lượng còn
+                </p>
+                <p className="text-sm font-bold text-white truncate">{quotaRemain} phút</p>
+              </div>
             </div>
+            <Link
+              href="/pricing"
+              className="block w-full text-center py-1.5 rounded-xl bg-violet-600/25 hover:bg-violet-600/40 border border-violet-400/30 text-[11px] font-semibold text-violet-100 transition-all"
+            >
+              Nạp thêm phút →
+            </Link>
           </div>
-          <Link
-            href="/pricing"
-            className="block w-full text-center py-1.5 rounded-xl bg-violet-600/25 hover:bg-violet-600/40 border border-violet-400/30 text-[11px] font-semibold text-violet-100 transition-all"
-          >
-            Nạp thêm phút →
-          </Link>
-        </div>
+        )}
 
         <div className="flex items-center gap-2.5 px-1 py-1">
           <Avatar name={user?.ho_ten || user?.ten_dang_nhap} size="sm" online className="shrink-0" />
@@ -392,50 +427,59 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
             </nav>
           </div>
 
-          {/* Quick Studio Actions Bar (Center-Right) */}
-          <div className="hidden xl:flex items-center gap-1.5 rounded-full bg-white/[0.03] border border-white/[0.07] p-1">
-            <Link
-              href="/upload"
-              className={cn(
-                'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
-                pathname === '/upload' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white'
-              )}
-            >
-              <Upload className="w-3 h-3" />
-              <span>Tải video</span>
-            </Link>
-            <Link
-              href="/pipeline/progress"
-              className={cn(
-                'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
-                pathname.startsWith('/pipeline') ? 'bg-cyan-600 text-white' : 'text-zinc-400 hover:text-white'
-              )}
-            >
-              <Cpu className="w-3 h-3" />
-              <span>5 Bước AI</span>
-            </Link>
-            <Link
-              href="/result"
-              className={cn(
-                'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
-                pathname === '/result' ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:text-white'
-              )}
-            >
-              <PlayCircle className="w-3 h-3" />
-              <span>Thành phẩm</span>
-            </Link>
-          </div>
+          {/* Quick Studio Actions Bar (chỉ hiển thị cho khách hàng, Admin chỉ chuyên quản trị) */}
+          {!isAdminAccount && (
+            <div className="hidden xl:flex items-center gap-1.5 rounded-full bg-white/[0.03] border border-white/[0.07] p-1">
+              <Link
+                href="/upload"
+                className={cn(
+                  'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
+                  pathname === '/upload' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white'
+                )}
+              >
+                <Upload className="w-3 h-3" />
+                <span>Tải video</span>
+              </Link>
+              <Link
+                href="/pipeline/progress"
+                className={cn(
+                  'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
+                  pathname.startsWith('/pipeline') ? 'bg-cyan-600 text-white' : 'text-zinc-400 hover:text-white'
+                )}
+              >
+                <Cpu className="w-3 h-3" />
+                <span>5 Bước AI</span>
+              </Link>
+              <Link
+                href="/result"
+                className={cn(
+                  'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
+                  pathname === '/result' ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:text-white'
+                )}
+              >
+                <PlayCircle className="w-3 h-3" />
+                <span>Thành phẩm</span>
+              </Link>
+            </div>
+          )}
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <Link
-              href="/pricing"
-              className="hidden sm:flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-violet-600/15 to-cyan-600/10 hover:from-violet-600/25 hover:to-cyan-600/20 border border-violet-500/25 text-xs font-medium text-zinc-200 transition-all"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-              <span>
-                Số dư: <strong className="text-white">{quotaRemain} phút</strong>
+            {isAdminAccount ? (
+              <span className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-amber-500/15 border border-amber-400/30 text-xs font-semibold text-amber-200">
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                <span>Chế độ Quản trị</span>
               </span>
-            </Link>
+            ) : (
+              <Link
+                href="/pricing"
+                className="hidden sm:flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-violet-600/15 to-cyan-600/10 hover:from-violet-600/25 hover:to-cyan-600/20 border border-violet-500/25 text-xs font-medium text-zinc-200 transition-all"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                <span>
+                  Số dư: <strong className="text-white">{quotaRemain} phút</strong>
+                </span>
+              </Link>
+            )}
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

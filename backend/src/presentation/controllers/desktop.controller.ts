@@ -277,6 +277,16 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async reserveDesktopJob(@Body() body: any, @Req() req: any) {
+    if (req.user?.vai_tro === 'quan_tri_vien') {
+      throw new HttpException(
+        {
+          errorCode: 'ADMIN_MANAGEMENT_ONLY',
+          message:
+            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không có quyền tạo hoặc xử lý video.',
+        },
+        HttpStatus.FORBIDDEN
+      );
+    }
     const userId = req.user.ma_nguoi_dung;
     this.securityService.checkRateLimit(`desktop_reserve:${userId}`, 20, 60);
 

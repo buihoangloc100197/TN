@@ -105,6 +105,11 @@ export class VideosController {
   // PIPE-UC-01 (SKILL 2 & SKILL 8): Xin Presigned Upload URL (TTL 15 phút = 900s) & Tạo bản ghi CHO_TAI_LEN
   @Post('presigned-upload-url')
   async createPresignedUploadUrl(@Body() body: any, @Req() req: any) {
+    if (req.user?.vai_tro === 'quan_tri_vien') {
+      throw new ForbiddenException({
+        message: 'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không có quyền tạo hoặc xử lý video.',
+      });
+    }
     const { title, fileExtension } = body || {};
     const ext = String(fileExtension || 'mp4').toUpperCase();
     if (!ALLOWED_UPLOAD_FORMATS.has(ext)) {
