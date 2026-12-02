@@ -174,24 +174,47 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
     </Link>
   );
 
+  const mainSiteUrl =
+    process.env.NEXT_PUBLIC_MAIN_SITE_URL || 'https://zoren.lhutech.click/';
+  const isAdminDomain =
+    typeof window !== 'undefined' &&
+    window.location.hostname.toLowerCase().startsWith('adzoren.');
+
   const sidebarContent = (
     <div className="flex flex-col h-full py-4">
       {/* Brand */}
       <div className="flex items-center justify-between px-4 pb-4 border-b border-white/[0.06]">
-        <Link href="/" className="flex items-center gap-2.5 group">
-          <div className="relative">
-            <img
-              src="/images/logo.png"
-              alt="Logo ZOREN"
-              className="w-9 h-9 rounded-xl object-cover border border-white/15 shadow-sm shrink-0"
-            />
-            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#090b14]" />
-          </div>
-          <div>
-            <span className="text-[15px] font-bold tracking-wider text-white block leading-none">ZOREN</span>
-            <span className="text-[10px] text-violet-300/80 block mt-1 leading-none font-semibold">Neural Studio v4.2</span>
-          </div>
-        </Link>
+        {isAdminDomain ? (
+          <a href={mainSiteUrl} className="flex items-center gap-2.5 group">
+            <div className="relative">
+              <img
+                src="/images/logo.png"
+                alt="Logo ZOREN"
+                className="w-9 h-9 rounded-xl object-cover border border-white/15 shadow-sm shrink-0"
+              />
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#090b14]" />
+            </div>
+            <div>
+              <span className="text-[15px] font-bold tracking-wider text-white block leading-none">ZOREN</span>
+              <span className="text-[10px] text-cyan-300/90 block mt-1 leading-none font-semibold">Về trang chủ ZOREN ↗</span>
+            </div>
+          </a>
+        ) : (
+          <Link href="/" className="flex items-center gap-2.5 group">
+            <div className="relative">
+              <img
+                src="/images/logo.png"
+                alt="Logo ZOREN"
+                className="w-9 h-9 rounded-xl object-cover border border-white/15 shadow-sm shrink-0"
+              />
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#090b14]" />
+            </div>
+            <div>
+              <span className="text-[15px] font-bold tracking-wider text-white block leading-none">ZOREN</span>
+              <span className="text-[10px] text-violet-300/80 block mt-1 leading-none font-semibold">Studio AI</span>
+            </div>
+          </Link>
+        )}
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}

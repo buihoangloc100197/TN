@@ -56,6 +56,13 @@ export function PublicNavbar({ transparent = false }: { transparent?: boolean })
   const displayName = user?.ho_ten?.trim() || user?.ten_dang_nhap || 'Tài khoản';
   const avatarInitial = displayName.charAt(0).toUpperCase();
 
+  const mainSiteUrl =
+    process.env.NEXT_PUBLIC_MAIN_SITE_URL || 'https://zoren.lhutech.click/';
+  const isAdminDomain =
+    mounted &&
+    typeof window !== 'undefined' &&
+    window.location.hostname.toLowerCase().startsWith('adzoren.');
+
   return (
     <motion.header
       initial={{ opacity: 0, y: -10 }}
@@ -68,17 +75,31 @@ export function PublicNavbar({ transparent = false }: { transparent?: boolean })
       }`}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        <Link href="/" className="flex items-center gap-2.5 group shrink-0">
-          <div className="relative">
-            <div className="absolute -inset-1 rounded-xl bg-gradient-to-tr from-violet-500/35 to-cyan-400/25 blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-            <img
-              src="/images/logo.png"
-              alt="Logo ZOREN"
-              className="relative w-8 h-8 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm"
-            />
-          </div>
-          <span className="font-semibold text-[15px] tracking-tight text-white">ZOREN</span>
-        </Link>
+        {isAdminDomain ? (
+          <a href={mainSiteUrl} className="flex items-center gap-2.5 group shrink-0">
+            <div className="relative">
+              <div className="absolute -inset-1 rounded-xl bg-gradient-to-tr from-violet-500/35 to-cyan-400/25 blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+              <img
+                src="/images/logo.png"
+                alt="Logo ZOREN"
+                className="relative w-8 h-8 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm"
+              />
+            </div>
+            <span className="font-semibold text-[15px] tracking-tight text-white">ZOREN</span>
+          </a>
+        ) : (
+          <Link href="/" className="flex items-center gap-2.5 group shrink-0">
+            <div className="relative">
+              <div className="absolute -inset-1 rounded-xl bg-gradient-to-tr from-violet-500/35 to-cyan-400/25 blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+              <img
+                src="/images/logo.png"
+                alt="Logo ZOREN"
+                className="relative w-8 h-8 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm"
+              />
+            </div>
+            <span className="font-semibold text-[15px] tracking-tight text-white">ZOREN</span>
+          </Link>
+        )}
 
         <nav className="hidden md:flex items-center gap-1 rounded-full bg-white/[0.03] border border-white/[0.07] p-1 text-sm font-medium text-zinc-300">
           <Link

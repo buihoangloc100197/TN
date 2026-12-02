@@ -53,28 +53,61 @@ export function AuthShell({
       <MotionPage className="relative z-10 w-full max-w-md space-y-6">
         {/* Top bar */}
         <div className="flex items-center justify-between px-1">
-          <Link
-            href={backHref}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-300 hover:text-white transition-all duration-200"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{backLabel}</span>
-          </Link>
+          {backHref === '/' &&
+          typeof window !== 'undefined' &&
+          window.location.hostname.toLowerCase().startsWith('adzoren.') ? (
+            <a
+              href={process.env.NEXT_PUBLIC_MAIN_SITE_URL || 'https://zoren.lhutech.click/'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-300 hover:text-white transition-all duration-200"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{backLabel}</span>
+            </a>
+          ) : (
+            <Link
+              href={backHref}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-zinc-300 hover:text-white transition-all duration-200"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{backLabel}</span>
+            </Link>
+          )}
 
-          <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="relative">
-              <img
-                src="/images/logo.png"
-                alt="Logo ZOREN"
-                className="w-9 h-9 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm transition-transform group-hover:scale-105"
-              />
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-violet-500 ring-2 ring-[#06070d]" />
-            </div>
-            <div>
-              <span className="text-sm font-bold tracking-wider text-white block leading-none">ZOREN</span>
-              <span className="text-[9px] text-zinc-500 block mt-0.5 font-medium">AI Studio v4.2</span>
-            </div>
-          </Link>
+          {typeof window !== 'undefined' &&
+          window.location.hostname.toLowerCase().startsWith('adzoren.') ? (
+            <a
+              href={process.env.NEXT_PUBLIC_MAIN_SITE_URL || 'https://zoren.lhutech.click/'}
+              className="flex items-center gap-2.5 group"
+            >
+              <div className="relative">
+                <img
+                  src="/images/logo.png"
+                  alt="Logo ZOREN"
+                  className="w-9 h-9 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm transition-transform group-hover:scale-105"
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-violet-500 ring-2 ring-[#06070d]" />
+              </div>
+              <div>
+                <span className="text-sm font-bold tracking-wider text-white block leading-none">ZOREN</span>
+                <span className="text-[9px] text-cyan-300 block mt-0.5 font-medium">Về trang chủ ↗</span>
+              </div>
+            </a>
+          ) : (
+            <Link href="/" className="flex items-center gap-2.5 group">
+              <div className="relative">
+                <img
+                  src="/images/logo.png"
+                  alt="Logo ZOREN"
+                  className="w-9 h-9 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm transition-transform group-hover:scale-105"
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-violet-500 ring-2 ring-[#06070d]" />
+              </div>
+              <div>
+                <span className="text-sm font-bold tracking-wider text-white block leading-none">ZOREN</span>
+                <span className="text-[9px] text-zinc-500 block mt-0.5 font-medium">AI Studio</span>
+              </div>
+            </Link>
+          )}
         </div>
 
         {/* Auth card — glass surface with BorderBeam + Moving Border glow */}

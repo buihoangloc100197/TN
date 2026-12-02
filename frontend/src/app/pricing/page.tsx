@@ -27,6 +27,14 @@ interface ServicePackage {
 
 const DEFAULT_PACKAGES: ServicePackage[] = [
   {
+    ma_goi: 4,
+    ma_dinh_danh_goi: 'GOI_TRAI_NGHIEM',
+    ten_goi: 'Gói Trải Nghiệm',
+    gia_tien_vnd: 10000,
+    so_phut_quy_doi: 5,
+    mo_ta_chi_tiet: '5 phút trải nghiệm đầy đủ dịch thuật, lồng tiếng và phụ đề AI.',
+  },
+  {
     ma_goi: 1,
     ma_dinh_danh_goi: 'GOI_KHOI_NGHIEP',
     ten_goi: 'Gói Khởi Đầu',
@@ -142,7 +150,7 @@ export default function PricingPage() {
         </MagicCard>
 
         {/* 3 gói dịch vụ */}
-        <StaggerList className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <StaggerList className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           {packages.map((pkg, idx) => {
             const isPopular = idx === 1;
             return (

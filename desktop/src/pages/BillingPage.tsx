@@ -33,24 +33,31 @@ interface PricingPackage {
 
 const FALLBACK_PACKAGES: PricingPackage[] = [
   {
+    ma_goi: 4,
+    ten_goi: 'Gói Trải Nghiệm',
+    so_phut_quy_doi: 5,
+    gia_tien_vnd: 10000,
+    mo_ta: '5 phút trải nghiệm đầy đủ dịch thuật, lồng tiếng và phụ đề AI.',
+  },
+  {
     ma_goi: 1,
-    ten_goi: 'Gói Cơ Bản',
+    ten_goi: 'Gói Khởi Nghiệp AI',
     so_phut_quy_doi: 30,
-    gia_tien_vnd: 49000,
+    gia_tien_vnd: 99000,
     mo_ta: 'Phù hợp cho video ngắn TikTok, Reels, Shorts.',
   },
   {
     ma_goi: 2,
-    ten_goi: 'Gói Sáng Tạo',
+    ten_goi: 'Gói Nhà Sáng Tạo',
     so_phut_quy_doi: 120,
-    gia_tien_vnd: 159000,
+    gia_tien_vnd: 299000,
     mo_ta: 'Tiết kiệm nhất cho YouTuber và nhà sáng tạo nội dung.',
   },
   {
     ma_goi: 3,
-    ten_goi: 'Gói Studio',
+    ten_goi: 'Gói Studio Chuyên Nghiệp',
     so_phut_quy_doi: 500,
-    gia_tien_vnd: 549000,
+    gia_tien_vnd: 999000,
     mo_ta: 'Dành cho đội nhóm sản xuất video số lượng lớn.',
   },
 ];
