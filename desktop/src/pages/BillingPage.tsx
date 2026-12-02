@@ -23,32 +23,33 @@ import { useAuthStore } from '@/store/useAuthStore';
 const { Title, Text } = Typography;
 
 interface PricingPackage {
-  ma_goi: string;
+  ma_goi: number;
   ten_goi: string;
-  so_phut_cong_them: number;
+  so_phut_cong_them?: number;
+  so_phut_quy_doi?: number;
   gia_tien_vnd: number;
   mo_ta?: string;
 }
 
 const FALLBACK_PACKAGES: PricingPackage[] = [
   {
-    ma_goi: 'GOI_CO_BAN',
+    ma_goi: 1,
     ten_goi: 'Gói Cơ Bản',
-    so_phut_cong_them: 30,
+    so_phut_quy_doi: 30,
     gia_tien_vnd: 49000,
     mo_ta: 'Phù hợp cho video ngắn TikTok, Reels, Shorts.',
   },
   {
-    ma_goi: 'GOI_SANG_TAO',
+    ma_goi: 2,
     ten_goi: 'Gói Sáng Tạo',
-    so_phut_cong_them: 120,
+    so_phut_quy_doi: 120,
     gia_tien_vnd: 159000,
     mo_ta: 'Tiết kiệm nhất cho YouTuber và nhà sáng tạo nội dung.',
   },
   {
-    ma_goi: 'GOI_STUDIO',
+    ma_goi: 3,
     ten_goi: 'Gói Studio',
-    so_phut_cong_them: 500,
+    so_phut_quy_doi: 500,
     gia_tien_vnd: 549000,
     mo_ta: 'Dành cho đội nhóm sản xuất video số lượng lớn.',
   },
@@ -67,11 +68,14 @@ export const BillingPage: React.FC = () => {
     orderCode?: string | number;
     amount?: number;
     packageName?: string;
+    bankName?: string;
+    accountName?: string;
+    accountNumber?: string;
   }>({ open: false });
 
   useEffect(() => {
     apiClient
-      .get('/billing/packages')
+      .get('/payments/packages')
       .then((res) => {
         const list = res.data?.data;
         if (Array.isArray(list) && list.length > 0) {
@@ -84,18 +88,21 @@ export const BillingPage: React.FC = () => {
   const handleBuyPackage = async (pkg: PricingPackage) => {
     setLoadingOrder(true);
     try {
-      const res = await apiClient.post('/billing/payos/create-payment', {
-        packageId: pkg.ma_goi,
+      const res = await apiClient.post('/payments/create-checkout', {
+        packageId: Number(pkg.ma_goi),
       });
       const data = res.data?.data;
       if (res.data?.success && data) {
         setQrModal({
           open: true,
-          qrUrl: data.qrCodeUrl || data.qrUrl,
+          qrUrl: data.qrImageUrl || data.qrCodeUrl,
           checkoutUrl: data.checkoutUrl,
           orderCode: data.orderCode,
-          amount: pkg.gia_tien_vnd,
-          packageName: pkg.ten_goi,
+          amount: data.amount || pkg.gia_tien_vnd,
+          packageName: data.packageName || pkg.ten_goi,
+          bankName: data.bankName,
+          accountName: data.accountName,
+          accountNumber: data.accountNumber,
         });
       } else {
         message.error(res.data?.message || 'Không thể khởi tạo đơn thanh toán.');
@@ -164,7 +171,7 @@ export const BillingPage: React.FC = () => {
                       {pkg.gia_tien_vnd.toLocaleString('vi-VN')}₫
                     </div>
                     <Text className="text-cyan-400 font-semibold">
-                      +{pkg.so_phut_cong_them} phút xử lý video
+                      +{pkg.so_phut_quy_doi ?? pkg.so_phut_cong_them ?? 0} phút xử lý video
                     </Text>
                   </div>
                   <Text type="secondary" className="block text-xs min-h-[36px]">
@@ -226,8 +233,13 @@ export const BillingPage: React.FC = () => {
             <Text strong className="block text-base">
               Số tiền: {(qrModal.amount || 0).toLocaleString('vi-VN')}₫
             </Text>
+            {qrModal.bankName && (
+              <Text className="block text-xs text-slate-300 mt-1">
+                {qrModal.bankName} • {qrModal.accountName} ({qrModal.accountNumber})
+              </Text>
+            )}
             {qrModal.orderCode && (
-              <Text type="secondary" className="text-xs">
+              <Text type="secondary" className="text-xs block mt-0.5">
                 Mã đơn hàng: #{qrModal.orderCode}
               </Text>
             )}

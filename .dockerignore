@@ -11,6 +11,8 @@ backend/storage
 backend/.env
 backend/.env.*
 frontend
+desktop
+ZAP
 dubbing_pipeline
 dist_exe
 packaging

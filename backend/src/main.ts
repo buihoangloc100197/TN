@@ -48,17 +48,35 @@ async function bootstrap() {
     next();
   });
 
-  // Cấu hình CORS nghiêm ngặt theo danh sách domain FRONTEND_ORIGIN (hỗ trợ nhiều domain phân tách bằng dấu phẩy khi deploy)
+  // Cấu hình CORS nghiêm ngặt theo danh sách domain FRONTEND_ORIGIN + hỗ trợ Electron Desktop App
   const configuredOrigins = (process.env.FRONTEND_ORIGIN || '')
     .split(',')
     .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
   const allowedOrigins = isProd
     ? configuredOrigins
-    : Array.from(new Set([...configuredOrigins, 'http://localhost:3000', 'http://127.0.0.1:3000']));
+    : Array.from(
+        new Set([
+          ...configuredOrigins,
+          'http://localhost:3000',
+          'http://127.0.0.1:3000',
+          'http://localhost:5173',
+          'http://127.0.0.1:5173',
+        ])
+      );
 
   app.enableCors({
-    origin: allowedOrigins.length > 0 ? allowedOrigins : ['http://localhost:3000'],
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      // Cho phép Electron Desktop App (file:// hoặc Origin: null), healthcheck/server-to-server (không có Origin)
+      if (!origin || origin === 'null' || origin.startsWith('file://')) {
+        return callback(null, true);
+      }
+      const normalized = origin.replace(/\/+$/, '');
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin không được phép bởi CORS: ${origin}`), false);
+    },
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     allowedHeaders:
       'Content-Type, Accept, Authorization, Idempotency-Key, x-payos-signature, Range, Cache-Control, Pragma, Expires',
