@@ -309,7 +309,7 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
       <div className="flex flex-col items-center space-y-2">
         <div
           ref={googleBtnContainerRef}
-          className="w-full flex justify-center min-h-[44px]"
+          className="zoren-google-btn-wrap w-full flex justify-center min-h-[44px]"
         />
         {loadingVerify && (
           <p className="text-xs text-violet-300">

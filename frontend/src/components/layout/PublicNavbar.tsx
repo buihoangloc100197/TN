@@ -75,31 +75,41 @@ export function PublicNavbar({ transparent = false }: { transparent?: boolean })
       }`}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        {isAdminDomain ? (
-          <a href={mainSiteUrl} className="flex items-center gap-2.5 group shrink-0">
-            <div className="relative">
-              <div className="absolute -inset-1 rounded-xl bg-gradient-to-tr from-violet-500/35 to-cyan-400/25 blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-              <img
-                src="/images/logo.png"
-                alt="Logo ZOREN"
-                className="relative w-8 h-8 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm"
-              />
-            </div>
-            <span className="font-semibold text-[15px] tracking-tight text-white">ZOREN</span>
-          </a>
-        ) : (
-          <Link href="/" className="flex items-center gap-2.5 group shrink-0">
-            <div className="relative">
-              <div className="absolute -inset-1 rounded-xl bg-gradient-to-tr from-violet-500/35 to-cyan-400/25 blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-              <img
-                src="/images/logo.png"
-                alt="Logo ZOREN"
-                className="relative w-8 h-8 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm"
-              />
-            </div>
-            <span className="font-semibold text-[15px] tracking-tight text-white">ZOREN</span>
-          </Link>
-        )}
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="rounded-xl bg-white px-2.5 py-1 shadow-[0_4px_18px_-4px_rgba(255,255,255,0.35)] border border-white/80">
+            <img
+              src="/images/Logo_LHU_Vi.png"
+              alt="Logo Trường Đại học Lạc Hồng"
+              className="h-7 w-auto object-contain brightness-105 contrast-105"
+            />
+          </div>
+          <span className="h-5 w-px bg-white/15 hidden sm:inline-block" />
+          {isAdminDomain ? (
+            <a href={mainSiteUrl} className="flex items-center gap-2.5 group shrink-0">
+              <div className="relative">
+                <div className="absolute -inset-1 rounded-xl bg-gradient-to-tr from-violet-500/35 to-cyan-400/25 blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+                <img
+                  src="/images/logo.png"
+                  alt="Logo ZOREN"
+                  className="relative w-8 h-8 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm"
+                />
+              </div>
+              <span className="font-semibold text-[15px] tracking-tight text-white">ZOREN</span>
+            </a>
+          ) : (
+            <Link href="/" className="flex items-center gap-2.5 group shrink-0">
+              <div className="relative">
+                <div className="absolute -inset-1 rounded-xl bg-gradient-to-tr from-violet-500/35 to-cyan-400/25 blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+                <img
+                  src="/images/logo.png"
+                  alt="Logo ZOREN"
+                  className="relative w-8 h-8 rounded-xl object-contain bg-[#101320] border border-white/15 p-0.5 shadow-sm"
+                />
+              </div>
+              <span className="font-semibold text-[15px] tracking-tight text-white">ZOREN</span>
+            </Link>
+          )}
+        </div>
 
         <nav className="hidden md:flex items-center gap-1 rounded-full bg-white/[0.03] border border-white/[0.07] p-1 text-sm font-medium text-zinc-300">
           <Link

@@ -416,3 +416,64 @@ h1, h2, h3, h4 {
     animation: none !important;
   }
 }
+
+/* ==========================================
+   Google Identity Services (GSI) Button — Sleek Pill under Strict Nonce CSP
+   ========================================== */
+.zoren-google-btn-wrap {
+  width: 100%;
+  max-height: 52px;
+  overflow: hidden;
+}
+
+.zoren-google-btn-wrap [role='button'],
+.zoren-google-btn-wrap .nsm7Bb-HzV7m-LgbsSe {
+  width: 100% !important;
+  height: 44px !important;
+  border-radius: 9999px !important;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.04)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  color: #f8fafc !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 10px !important;
+  padding: 0 20px !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+  transition: all 0.2s ease !important;
+  box-shadow: 0 6px 20px -8px rgba(0, 0, 0, 0.65) !important;
+}
+
+.zoren-google-btn-wrap [role='button']:hover,
+.zoren-google-btn-wrap .nsm7Bb-HzV7m-LgbsSe:hover {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(34, 211, 238, 0.16)) !important;
+  border-color: rgba(34, 211, 238, 0.5) !important;
+}
+
+.zoren-google-btn-wrap .nsm7Bb-HzV7m-LgbsSe-bN97Pc-sM5MNb {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 10px !important;
+}
+
+.zoren-google-btn-wrap svg {
+  width: 20px !important;
+  height: 20px !important;
+  min-width: 20px !important;
+  min-height: 20px !important;
+  max-width: 20px !important;
+  max-height: 20px !important;
+  flex-shrink: 0 !important;
+}
+
+.zoren-google-btn-wrap .L6cTce {
+  display: none !important;
+}
+
+.zoren-google-btn-wrap iframe {
+  max-height: 46px !important;
+  border-radius: 9999px !important;
+}

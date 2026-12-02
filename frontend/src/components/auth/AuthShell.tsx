@@ -135,6 +135,15 @@ export function AuthShell({
           {' '}của ZOREN AI
         </p>
       </MotionPage>
+
+      {/* Logo Trường Đại học Lạc Hồng (LHU) sáng rõ ở góc cao bên trên */}
+      <div className="fixed top-4 left-4 z-30 rounded-2xl bg-white px-3.5 py-2 shadow-[0_8px_28px_-6px_rgba(255,255,255,0.3)] border border-white/80">
+        <img
+          src="/images/Logo_LHU_Vi.png"
+          alt="Logo Trường Đại học Lạc Hồng"
+          className="h-9 sm:h-10 w-auto object-contain brightness-105 contrast-105"
+        />
+      </div>
     </div>
   );
 }
