@@ -1,0 +1,386 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  safeStorage,
+  shell,
+} from 'electron';
+import { execFile } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
+
+function resolveBinaryPath(rawPath: string): string {
+  // Khi đóng gói Electron ASAR, binary được giải nén vào app.asar.unpacked
+  return rawPath.replace('app.asar', 'app.asar.unpacked');
+}
+
+function getFfmpegPath(): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const bin: string = require('ffmpeg-static');
+  return resolveBinaryPath(bin);
+}
+
+function getFfprobePath(): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const bin: string = require('ffprobe-static').path;
+  return resolveBinaryPath(bin);
+}
+
+function formatSrtTime(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const ms = Math.round((safe - Math.floor(safe)) * 1000);
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  return `${pad(hrs)}:${pad(mins)}:${pad(secs)},${pad(ms, 3)}`;
+}
+
+function sanitizeFileName(raw: string): string {
+  return (
+    raw
+      .replace(/[<>:"/\\|?*]+/g, '_')
+      .replace(/\s+/g, '_')
+      .slice(0, 80) || 'zoren_video'
+  );
+}
+
+const APP_PROTOCOL = 'zoren';
+let mainWindow: BrowserWindow | null = null;
+
+function getSessionFilePath(): string {
+  return path.join(app.getPath('userData'), 'zoren-session.bin');
+}
+
+function getDefaultExportDir(): string {
+  const dir = path.join(app.getPath('documents'), 'ZOREN Studio', 'Exports');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 1080,
+    minHeight: 700,
+    backgroundColor: '#0b0f19',
+    title: 'ZOREN Studio',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function handleDeepLink(rawUrl: string): void {
+  if (!rawUrl || !rawUrl.startsWith(`${APP_PROTOCOL}://`)) return;
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    mainWindow.webContents.send('zoren:deep-link', rawUrl);
+  }
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, commandLine) => {
+    const deepLinkArg = commandLine.find((arg) =>
+      arg.startsWith(`${APP_PROTOCOL}://`)
+    );
+    if (deepLinkArg) {
+      handleDeepLink(deepLinkArg);
+    } else if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  if (process.defaultApp) {
+    if (process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient(APP_PROTOCOL, process.execPath, [
+        path.resolve(process.argv[1]),
+      ]);
+    }
+  } else {
+    app.setAsDefaultProtocolClient(APP_PROTOCOL);
+  }
+
+  app.whenReady().then(() => {
+    createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}
+
+// ============================================================================
+// IPC HANDLERS (SECURE BRIDGE)
+// ============================================================================
+
+ipcMain.handle('zoren:get-app-info', () => ({
+  version: app.getVersion(),
+  platform: process.platform,
+  defaultExportDir: getDefaultExportDir(),
+}));
+
+ipcMain.handle('zoren:select-video-file', async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Chọn video cần chuyển ngữ',
+    properties: ['openFile'],
+    filters: [
+      {
+        name: 'Tệp Video',
+        extensions: ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v'],
+      },
+    ],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+
+  const filePath = result.filePaths[0];
+  const stat = fs.statSync(filePath);
+  return {
+    path: filePath,
+    name: path.basename(filePath),
+    sizeBytes: stat.size,
+  };
+});
+
+ipcMain.handle('zoren:select-export-dir', async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Chọn thư mục lưu video thành phẩm',
+    defaultPath: getDefaultExportDir(),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+
+  return result.filePaths[0];
+});
+
+ipcMain.handle('zoren:open-path', async (_event, targetPath: string) => {
+  const safeTarget = String(targetPath || '').trim() || getDefaultExportDir();
+  if (!fs.existsSync(safeTarget)) {
+    fs.mkdirSync(safeTarget, { recursive: true });
+  }
+  const stat = fs.statSync(safeTarget);
+  if (stat.isFile()) {
+    shell.showItemInFolder(safeTarget);
+  } else {
+    await shell.openPath(safeTarget);
+  }
+  return true;
+});
+
+ipcMain.handle('zoren:open-external', async (_event, url: string) => {
+  const cleanUrl = String(url || '').trim();
+  if (
+    /^https:\/\//i.test(cleanUrl) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(cleanUrl)
+  ) {
+    await shell.openExternal(cleanUrl);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle('zoren:save-session', async (_event, payloadJson: string) => {
+  const filePath = getSessionFilePath();
+  if (!payloadJson) {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    return true;
+  }
+  if (safeStorage.isEncryptionAvailable()) {
+    const encrypted = safeStorage.encryptString(payloadJson);
+    fs.writeFileSync(filePath, encrypted);
+  } else {
+    fs.writeFileSync(filePath, Buffer.from(payloadJson, 'utf-8'));
+  }
+  return true;
+});
+
+ipcMain.handle('zoren:load-session', async () => {
+  const filePath = getSessionFilePath();
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const raw = fs.readFileSync(filePath);
+    if (safeStorage.isEncryptionAvailable()) {
+      return safeStorage.decryptString(raw);
+    }
+    return raw.toString('utf-8');
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('zoren:probe-video', async (_event, videoPath: string) => {
+  const ffprobeBin = getFfprobePath();
+  const { stdout } = await execFileAsync(ffprobeBin, [
+    '-v',
+    'error',
+    '-show_entries',
+    'format=duration',
+    '-of',
+    'default=noprint_wrappers=1:nokey=1',
+    videoPath,
+  ]);
+  const durationSec = Math.max(1, Math.round(parseFloat(stdout.trim()) || 60));
+  return { durationSec };
+});
+
+ipcMain.handle('zoren:extract-audio', async (_event, videoPath: string) => {
+  const ffmpegBin = getFfmpegPath();
+  const tempAudioPath = path.join(
+    os.tmpdir(),
+    `zoren_audio_${Date.now()}_${Math.random().toString(16).slice(2)}.mp3`
+  );
+  try {
+    await execFileAsync(ffmpegBin, [
+      '-y',
+      '-i',
+      videoPath,
+      '-vn',
+      '-ac',
+      '1',
+      '-ar',
+      '16000',
+      '-b:a',
+      '64k',
+      tempAudioPath,
+    ]);
+    const buf = fs.readFileSync(tempAudioPath);
+    return {
+      audioBase64: buf.toString('base64'),
+      sizeBytes: buf.length,
+    };
+  } finally {
+    if (fs.existsSync(tempAudioPath)) {
+      fs.unlinkSync(tempAudioPath);
+    }
+  }
+});
+
+ipcMain.handle(
+  'zoren:render-video',
+  async (
+    _event,
+    args: {
+      videoPath: string;
+      exportDir: string;
+      projectTitle: string;
+      burnSubtitles: boolean;
+      segments: Array<{
+        id: number;
+        start: number;
+        end: number;
+        translatedText: string;
+      }>;
+    }
+  ) => {
+    const ffmpegBin = getFfmpegPath();
+    const outDir = args.exportDir || getDefaultExportDir();
+    if (!fs.existsSync(outDir)) {
+      fs.mkdirSync(outDir, { recursive: true });
+    }
+
+    const baseName = sanitizeFileName(args.projectTitle);
+    const srtPath = path.join(outDir, `${baseName}.srt`);
+    const outputVideoPath = path.join(outDir, `${baseName}_zoren.mp4`);
+
+    const srtContent = (args.segments || [])
+      .map(
+        (seg, idx) =>
+          `${idx + 1}\r\n${formatSrtTime(seg.start)} --> ${formatSrtTime(seg.end)}\r\n${seg.translatedText}\r\n`
+      )
+      .join('\r\n');
+    fs.writeFileSync(srtPath, srtContent, 'utf-8');
+
+    if (args.burnSubtitles && args.segments && args.segments.length > 0) {
+      // Escape Windows path for FFmpeg subtitles filter
+      const escapedSrt = srtPath
+        .replace(/\\/g, '/')
+        .replace(/:/g, '\\:')
+        .replace(/'/g, "\\'");
+      await execFileAsync(ffmpegBin, [
+        '-y',
+        '-i',
+        args.videoPath,
+        '-vf',
+        `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,MarginV=24'`,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '22',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        outputVideoPath,
+      ]);
+    } else {
+      await execFileAsync(ffmpegBin, [
+        '-y',
+        '-i',
+        args.videoPath,
+        '-c',
+        'copy',
+        outputVideoPath,
+      ]);
+    }
+
+    return {
+      outputVideoPath,
+      srtPath,
+    };
+  }
+);

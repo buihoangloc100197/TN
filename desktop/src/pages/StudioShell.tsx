@@ -1,0 +1,157 @@
+import React, { useState } from 'react';
+import {
+  Avatar,
+  Button,
+  Dropdown,
+  Layout,
+  Menu,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
+import {
+  AppstoreOutlined,
+  FolderOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  PlusCircleOutlined,
+  ThunderboltOutlined,
+  UserOutlined,
+  VideoCameraOutlined,
+  WalletOutlined,
+} from '@ant-design/icons';
+import { useAuthStore } from '@/store/useAuthStore';
+import { DashboardPage } from '@/pages/DashboardPage';
+import { NewProjectPage } from '@/pages/NewProjectPage';
+import { ProjectsPage } from '@/pages/ProjectsPage';
+import { BillingPage } from '@/pages/BillingPage';
+import { AccountPage } from '@/pages/AccountPage';
+
+const { Sider, Header, Content } = Layout;
+const { Text } = Typography;
+
+export const StudioShell: React.FC = () => {
+  const { user, clearSession } = useAuthStore();
+  const [collapsed, setCollapsed] = useState(false);
+  const [activeTab, setActiveTab] = useState('dashboard');
+
+  const displayName = user?.ho_ten?.trim() || user?.ten_dang_nhap || 'Người dùng';
+
+  const menuItems = [
+    { key: 'dashboard', icon: <AppstoreOutlined />, label: 'Tổng quan' },
+    {
+      key: 'new-project',
+      icon: <PlusCircleOutlined />,
+      label: 'Tạo dự án mới',
+    },
+    { key: 'projects', icon: <FolderOutlined />, label: 'Dự án của tôi' },
+    { key: 'billing', icon: <WalletOutlined />, label: 'Nạp phút & Gói cước' },
+    { key: 'account', icon: <UserOutlined />, label: 'Hồ sơ & Bảo mật' },
+  ];
+
+  return (
+    <Layout className="min-h-screen">
+      <Sider
+        collapsible
+        collapsed={collapsed}
+        onCollapse={setCollapsed}
+        trigger={null}
+        width={240}
+        className="border-r border-slate-800/80"
+      >
+        <div className="h-16 flex items-center gap-2.5 px-5 border-b border-slate-800/80">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500 flex items-center justify-center shrink-0">
+            <VideoCameraOutlined className="text-slate-950 text-base" />
+          </div>
+          {!collapsed && (
+            <span className="font-extrabold text-base tracking-tight text-white truncate">
+              ZOREN <span className="text-cyan-400">Studio</span>
+            </span>
+          )}
+        </div>
+
+        <Menu
+          theme="dark"
+          mode="inline"
+          selectedKeys={[activeTab]}
+          onClick={({ key }) => setActiveTab(key)}
+          items={menuItems}
+          className="mt-3 px-2"
+        />
+      </Sider>
+
+      <Layout>
+        <Header className="!px-5 border-b border-slate-800/80 flex items-center justify-between">
+          <Button
+            type="text"
+            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={() => setCollapsed(!collapsed)}
+            className="text-slate-300"
+          />
+
+          <Space size={16}>
+            <Tag
+              color="green"
+              className="cursor-pointer px-3 py-1 text-xs font-semibold m-0"
+              icon={<ThunderboltOutlined />}
+              onClick={() => setActiveTab('billing')}
+            >
+              {user?.so_phut_con_lai ?? 0} phút
+            </Tag>
+
+            <Dropdown
+              menu={{
+                items: [
+                  {
+                    key: 'account',
+                    icon: <UserOutlined />,
+                    label: 'Hồ sơ & Bảo mật',
+                    onClick: () => setActiveTab('account'),
+                  },
+                  { type: 'divider' },
+                  {
+                    key: 'logout',
+                    icon: <LogoutOutlined />,
+                    label: 'Đăng xuất',
+                    danger: true,
+                    onClick: () => clearSession(),
+                  },
+                ],
+              }}
+              placement="bottomRight"
+            >
+              <Space className="cursor-pointer">
+                <Avatar
+                  size="small"
+                  style={{ backgroundColor: '#22d3ee', color: '#06101c' }}
+                >
+                  {displayName.charAt(0).toUpperCase()}
+                </Avatar>
+                <Text className="text-slate-200 text-sm font-medium hidden sm:inline">
+                  {displayName}
+                </Text>
+              </Space>
+            </Dropdown>
+          </Space>
+        </Header>
+
+        <Content className="p-6 overflow-y-auto">
+          <div className="max-w-6xl mx-auto">
+            {activeTab === 'dashboard' && (
+              <DashboardPage onNavigate={setActiveTab} />
+            )}
+            {activeTab === 'new-project' && (
+              <NewProjectPage onNavigate={setActiveTab} />
+            )}
+            {activeTab === 'projects' && (
+              <ProjectsPage onNavigate={setActiveTab} />
+            )}
+            {activeTab === 'billing' && <BillingPage />}
+            {activeTab === 'account' && <AccountPage />}
+          </div>
+        </Content>
+      </Layout>
+    </Layout>
+  );
+};

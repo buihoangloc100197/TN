@@ -13,11 +13,14 @@ import {
   Check,
   Cloud,
   Cpu,
+  Download,
   Globe,
   Languages,
   Layers,
   Mic,
+  Monitor,
   ShieldCheck,
+  Sparkles,
   Subtitles,
   Upload,
   UserCheck,
@@ -28,6 +31,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { DESKTOP_RELEASE } from '@/lib/desktopRelease';
 import { PublicNavbar } from '@/components/layout/PublicNavbar';
 import { useAppStore } from '@/store/useAppStore';
 import { AudioWaveform } from '@/components/ui/motion-primitives';
@@ -38,14 +42,6 @@ import {
 import { NeonVideoTimeline } from '@/components/ui/NeonVideoTimeline';
 import { ZorenIntroScene } from '@/components/ui/ZorenIntroScene';
 import { SequentialPipeline3DShowcase } from '@/components/ui/SequentialPipeline3DShowcase';
-
-const HeroThreeBrandStage = dynamic(
-  () =>
-    import('@/components/ui/HeroThreeBrandStage').then(
-      (mod) => mod.HeroThreeBrandStage
-    ),
-  { ssr: false, loading: () => null }
-);
 
 const AmbientParticleCanvas = dynamic(
   () =>
@@ -332,7 +328,7 @@ export default function HomePage() {
 
       <main ref={mainRef} className="relative flex-1">
         {/* ===================================================================== */}
-        {/* TẦNG 1: HERO — THƯƠNG HIỆU ZOREN (CSS) + HOA & CHIM BAY LƯỢN (THREE.JS) */}
+        {/* TẦNG 1: HERO — THƯƠNG HIỆU ZOREN (REACT + CSS AMBIENT)                */}
         {/* ===================================================================== */}
         <section
           id="hero-brand"
@@ -352,12 +348,7 @@ export default function HomePage() {
             aria-hidden="true"
           />
 
-          {/* Cảnh quan 3D Three.js Toàn vùng Hero: Hoa nở sắc nét & Động vật bay từ trái sang phải */}
-          {isClientMounted && (
-            <HeroThreeBrandStage className="!absolute inset-0 z-[2]" />
-          )}
-
-          {/* Màn gradient bảo vệ độ tương phản chữ bên trái trên nền bầu trời 3D */}
+          {/* Màn gradient bảo vệ độ tương phản chữ bên trái */}
           <div
             className="pointer-events-none absolute inset-0 z-[3] bg-gradient-to-r from-[#050914]/80 via-[#050914]/35 to-transparent"
             aria-hidden="true"
@@ -440,46 +431,125 @@ export default function HomePage() {
                 Tách giọng hát, dịch thuật ngữ cảnh, lồng tiếng bản xứ và khớp phụ đề từng từ sang Tiếng Việt, Anh (UK), Nhật, Hàn và Trung Quốc.
               </p>
 
-              <div className="pt-1 flex flex-wrap items-center justify-center lg:justify-start gap-3.5">
-                {user ? (
-                  <>
-                    <Link
-                      href="/upload"
-                      className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 font-bold text-sm transition-all shadow-[0_12px_34px_-6px_rgba(34,211,238,0.5)]"
-                    >
-                      <Upload className="w-4 h-4" />
-                      <span>Tải video lên ngay</span>
-                    </Link>
-                    <Link
-                      href="/dashboard"
-                      className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/20 text-white text-sm font-medium transition-all"
-                    >
-                      <span>Không gian làm việc</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </Link>
-                  </>
-                ) : (
-                  <>
-                    <Link
-                      href="/sign-up"
-                      className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 font-bold text-sm transition-all shadow-[0_12px_34px_-6px_rgba(34,211,238,0.5)]"
-                    >
-                      <span>Bắt đầu miễn phí</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </Link>
-                    <a
-                      href="#quy-trinh"
-                      className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-cyan-400/30 text-cyan-100 text-sm font-medium transition-all"
-                    >
-                      <span>Xem quy trình xử lý 5 bước</span>
-                    </a>
-                  </>
-                )}
+              <div className="pt-2 space-y-3">
+                <div className="flex flex-wrap items-center justify-center lg:justify-start gap-3.5">
+                  <a
+                    href={DESKTOP_RELEASE.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 font-extrabold text-sm sm:text-base transition-all shadow-[0_14px_38px_-6px_rgba(34,211,238,0.55)]"
+                  >
+                    <Download className="w-5 h-5" />
+                    <span>Tải ZOREN Desktop (.exe)</span>
+                  </a>
+                  <a
+                    href="#tai-ung-dung"
+                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-cyan-400/30 text-cyan-100 text-sm font-medium transition-all"
+                  >
+                    <span>Hướng dẫn cài đặt</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </a>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-4 gap-y-1.5 text-xs text-slate-400">
+                  <span className="inline-flex items-center gap-1.5 text-cyan-300 font-medium">
+                    <Monitor className="w-3.5 h-3.5" />
+                    Phiên bản v{DESKTOP_RELEASE.version} cho {DESKTOP_RELEASE.platform}
+                  </span>
+                  <span className="text-slate-600">•</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                    Miễn phí tải xuống
+                  </span>
+                  <span className="text-slate-600">•</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-violet-400" />
+                    Cài đặt nhanh chóng
+                  </span>
+                </div>
               </div>
             </div>
 
-            {/* Cột Phải (5 cột): Không gian mở hoàn toàn cho Vườn Hoa 3D & Chim bay lượn */}
-            <div className="lg:col-span-5 min-h-[280px] sm:min-h-[360px] lg:min-h-[430px]" aria-hidden="true" />
+            {/* Cột Phải (5 cột): Thẻ Mô Phỏng Giao Diện ZOREN Studio Desktop App */}
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.65, delay: 0.15, ease: [0.22, 1, 0.36, 1] }}
+              className="lg:col-span-5 pointer-events-auto"
+            >
+              <div className="relative rounded-3xl bg-[#0B1224]/90 backdrop-blur-2xl border border-cyan-400/30 shadow-[0_28px_80px_-20px_rgba(34,211,238,0.28)] overflow-hidden">
+                {/* Thanh tiêu đề cửa sổ Desktop App */}
+                <div className="flex items-center justify-between px-4 py-3 bg-[#070C19] border-b border-white/10">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-400/80" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400/80" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400/80" />
+                    <span className="ml-2 text-[11px] font-mono text-slate-300">
+                      ZOREN Studio — v{DESKTOP_RELEASE.version}
+                    </span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-mono text-emerald-300">
+                    SẴN SÀNG
+                  </span>
+                </div>
+
+                {/* Nội dung mô phỏng Workspace Desktop */}
+                <div className="p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.04] border border-white/10 p-3.5">
+                    <div className="space-y-0.5">
+                      <p className="text-[11px] font-mono text-cyan-300 uppercase">
+                        Studio Chuyển Ngữ Video
+                      </p>
+                      <p className="text-sm font-semibold text-white">
+                        Dịch thuật, Lồng tiếng & Phụ đề Tự động
+                      </p>
+                    </div>
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400/20 to-violet-500/20 border border-cyan-400/30 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5 text-cyan-300" />
+                    </div>
+                  </div>
+
+                  {/* Thanh sóng âm lồng tiếng */}
+                  <div className="rounded-2xl bg-[#070B17] border border-white/10 p-4 space-y-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300 font-medium flex items-center gap-1.5">
+                        <Mic className="w-3.5 h-3.5 text-cyan-400" />
+                        Lồng tiếng AI & Phụ đề đồng bộ
+                      </span>
+                      <span className="font-mono text-[11px] text-emerald-400">
+                        VI → EN • JA • KO • ZH
+                      </span>
+                    </div>
+                    <AudioWaveform active />
+                    <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                      <div className="rounded-xl bg-white/[0.03] border border-white/[0.07] py-2 px-2">
+                        <p className="text-[10px] text-slate-400">Ngôn ngữ</p>
+                        <p className="text-xs font-semibold text-white mt-0.5">Đa quốc gia</p>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.03] border border-white/[0.07] py-2 px-2">
+                        <p className="text-[10px] text-slate-400">Âm thanh</p>
+                        <p className="text-xs font-semibold text-cyan-300 mt-0.5">Giữ nhạc gốc</p>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.03] border border-white/[0.07] py-2 px-2">
+                        <p className="text-[10px] text-slate-400">Xuất bản</p>
+                        <p className="text-xs font-semibold text-emerald-300 mt-0.5">MP4 + SRT</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Nút tải nhanh ngay dưới card */}
+                  <a
+                    href={DESKTOP_RELEASE.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-semibold text-sm transition-all shadow-lg"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Tải ứng dụng ngay</span>
+                  </a>
+                </div>
+              </div>
+            </motion.div>
           </div>
         </section>
 
@@ -880,37 +950,90 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* CTA Banner tích hợp tsParticles tinh tế */}
-            <div className="zoren-scroll-card relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#0B132B] via-[#10193B] to-[#0A182E] border border-cyan-400/35 px-6 py-10 sm:px-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-white shadow-[0_24px_70px_-20px_rgba(34,211,238,0.2)]">
+            {/* Khu vực Tải Ứng Dụng ZOREN Studio Desktop */}
+            <div
+              id="tai-ung-dung"
+              className="zoren-scroll-card scroll-mt-28 relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B132B] via-[#10193B] to-[#091529] border border-cyan-400/40 px-6 py-10 sm:px-10 text-white shadow-[0_24px_70px_-20px_rgba(34,211,238,0.22)] space-y-8"
+            >
               {isClientMounted && (
-                <AmbientParticleCanvas className="absolute inset-0 z-0 pointer-events-none opacity-40" />
+                <AmbientParticleCanvas className="absolute inset-0 z-0 pointer-events-none opacity-35" />
               )}
-              <div className="relative z-10 space-y-2 max-w-xl">
-                <h2 className="text-xl sm:text-2xl font-bold text-white">
-                  {user
-                    ? `Sẵn sàng tiếp tục dự án của bạn, ${accountDisplayName}`
-                    : 'Sẵn sàng đưa nội dung video của bạn ra toàn cầu'}
-                </h2>
-                <p className="text-sm text-slate-300">
-                  {user
-                    ? `Tài khoản của bạn hiện có ${user.so_phut_con_lai ?? 0} phút khả dụng. Tải video lên hoặc quản lý các thành phẩm đã xuất.`
-                    : 'Đăng ký tài khoản trong vài giây, trải nghiệm chuyển ngữ tự động 5 bước và nạp phút linh hoạt qua VietQR.'}
-                </p>
+
+              <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+                <div className="space-y-2.5 max-w-2xl">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-400/15 border border-cyan-400/35 text-xs font-mono text-cyan-200">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    ZOREN STUDIO DESKTOP • v{DESKTOP_RELEASE.version}
+                  </span>
+                  <h2 className="text-2xl sm:text-3xl font-bold text-white">
+                    Tải ứng dụng ZOREN Studio về máy tính
+                  </h2>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Trải nghiệm không gian làm việc mượt mà, tốc độ xử lý nhanh và xuất bản video chuyển ngữ đa ngôn ngữ chuyên nghiệp ngay trên máy tính của bạn.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <a
+                    href={DESKTOP_RELEASE.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 font-extrabold text-sm transition-all shadow-[0_12px_34px_-6px_rgba(34,211,238,0.55)]"
+                  >
+                    <Download className="w-5 h-5" />
+                    <span>Tải ứng dụng ngay</span>
+                  </a>
+                  <a
+                    href={DESKTOP_RELEASE.releasesPageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-3.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white text-sm font-medium transition-colors"
+                  >
+                    <span>Xem các phiên bản</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </a>
+                </div>
               </div>
-              <div className="relative z-10 flex flex-wrap items-center gap-3 shrink-0">
-                <Link
-                  href={user ? '/upload' : '/sign-up'}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 font-bold text-sm transition-all shadow-lg"
-                >
-                  <span>{user ? 'Tải video mới' : 'Đăng ký ngay'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-                <Link
-                  href={user ? '/dashboard' : '/pricing'}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white text-sm font-medium transition-colors"
-                >
-                  <span>{user ? 'Không gian làm việc' : 'Xem gói cước'}</span>
-                </Link>
+
+              {/* 3 bước bắt đầu nhanh trên Desktop App */}
+              <div className="relative z-10 grid grid-cols-1 md:grid-cols-3 gap-4">
+                {[
+                  {
+                    step: '01',
+                    title: 'Tải & Cài đặt ứng dụng',
+                    desc: 'Tải bộ cài ZOREN Studio về máy và hoàn tất cài đặt chỉ trong chưa đầy một phút.',
+                  },
+                  {
+                    step: '02',
+                    title: 'Đăng nhập tài khoản',
+                    desc: 'Mở ứng dụng để đăng nhập hoặc tạo tài khoản mới nhanh chóng bằng Email hoặc Google.',
+                  },
+                  {
+                    step: '03',
+                    title: 'Tạo video đa ngôn ngữ',
+                    desc: 'Chọn video, chọn ngôn ngữ mong muốn và nhận ngay bản lồng tiếng kèm phụ đề hoàn chỉnh.',
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.step}
+                    className="rounded-2xl bg-[#070C1B]/80 border border-white/10 p-5 space-y-2"
+                  >
+                    <span className="inline-block text-xs font-mono font-bold text-cyan-300">
+                      BƯỚC {item.step}
+                    </span>
+                    <h3 className="text-sm font-bold text-white">{item.title}</h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">{item.desc}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="relative z-10 flex flex-wrap items-center gap-x-6 gap-y-2 pt-2 border-t border-white/10 text-xs text-slate-300">
+                {DESKTOP_RELEASE.highlights.map((item) => (
+                  <span key={item} className="inline-flex items-center gap-1.5">
+                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>{item}</span>
+                  </span>
+                ))}
               </div>
             </div>
           </div>

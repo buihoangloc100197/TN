@@ -1468,15 +1468,27 @@ def analyze_and_prepare_visuals(
     title: str,
 ) -> dict:
     """Phân tích khuôn mặt, chuyển động khung hình, AI OCR nhận diện mặt chữ & xóa sạch phụ đề gốc trên video."""
-    sample_ratios = [0.12, 0.28, 0.44, 0.60, 0.76, 0.90]
-    cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-    face_cascade = cv2.CascadeClassifier(cascade_path) if os.path.exists(cascade_path) else None
-    ro_engine = _get_rapidocr_engine()
-
     # Chuẩn hóa kích thước phân tích (tối đa 1920px ngang, bội số của 2)
     scale = min(1.0, 1920.0 / float(max(1, orig_w)))
     work_w = max(320, int(round(orig_w * scale / 2.0)) * 2)
     work_h = max(180, int(round(orig_h * scale / 2.0)) * 2)
+
+    if CLOUD_LITE_MODE or cv2 is None:
+        return {
+            "face_ratio": 0.0,
+            "has_hard_sub": False,
+            "is_static_visual": False,
+            "clean_master_frame_path": None,
+            "work_w": work_w,
+            "work_h": work_h,
+            "delogo_boxes": [],
+            "ocr_segments": [],
+        }
+
+    sample_ratios = [0.12, 0.28, 0.44, 0.60, 0.76, 0.90]
+    cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+    face_cascade = cv2.CascadeClassifier(cascade_path) if os.path.exists(cascade_path) else None
+    ro_engine = _get_rapidocr_engine()
 
     frames = []
     face_boxes_norm = []
@@ -4124,7 +4136,7 @@ def get_groq_config() -> tuple:
     if not api_key or "your_" in api_key.lower() or "placeholder" in api_key.lower():
         api_key = ""
     asr_model = os.getenv("GROQ_ASR_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
-    chat_model = os.getenv("GROQ_CHAT_MODEL", "qwen/qwen3.8-27b").strip() or "qwen/qwen3.8-27b"
+    chat_model = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
     return api_key, asr_model, chat_model
 
 
@@ -6069,9 +6081,9 @@ def _build_rotating_llm_pool() -> list:
     if groq_key:
         custom_groq = (os.getenv("GROQ_CHAT_MODEL") or "").strip()
         groq_models = []
-        if custom_groq and custom_groq != "llama-3.3-70b-versatile":
+        if custom_groq and custom_groq != "qwen/qwen3.8-27b":
             groq_models.append(custom_groq)
-        for m in ("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+        for m in ("llama-3.3-70b-versatile", "qwen/qwen3-32b", "openai/gpt-oss-120b"):
             if m not in groq_models:
                 groq_models.append(m)
         for m in groq_models:

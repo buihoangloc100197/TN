@@ -7,6 +7,7 @@ if (process.platform === 'win32') {
 
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
+import * as express from 'express';
 import { AppModule } from './app.module';
 import { CentralizedExceptionFilter } from './infrastructure/security/security.guard';
 import { SpExecutorService } from './infrastructure/database/sp-executor.service';
@@ -24,6 +25,8 @@ async function bootstrap() {
   if (expressApp && typeof expressApp.set === 'function') {
     expressApp.set('etag', false);
     expressApp.disable('x-powered-by');
+    expressApp.use(express.json({ limit: '35mb' }));
+    expressApp.use(express.urlencoded({ extended: true, limit: '35mb' }));
   }
   app.use((_req: any, res: any, next: () => void) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');

@@ -17,7 +17,6 @@ import {
   getBezierPath,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import * as THREE from 'three';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { motion } from 'framer-motion';
@@ -423,72 +422,17 @@ const NODE_TYPES = { zorenNode: ZorenFlowNode };
 const EDGE_TYPES = { zorenEdge: ZorenSignalEdge };
 
 /**
- * Subtle Three.js 3D Ambient Depth Particles behind the React Flow Pipeline
+ * Subtle CSS Ambient Depth Glow behind the React Flow Pipeline
  */
-function ThreePipelineBackdrop() {
-  const mountRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const container = mountRef.current;
-    if (!container) return;
-
-    const width = container.clientWidth || 1200;
-    const height = container.clientHeight || 470;
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
-    camera.position.set(0, 0, 7);
-
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    container.innerHTML = '';
-    container.appendChild(renderer.domElement);
-
-    const count = 65;
-    const pos = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      pos[i * 3] = (Math.random() - 0.5) * 12;
-      pos[i * 3 + 1] = (Math.random() - 0.5) * 5;
-      pos[i * 3 + 2] = (Math.random() - 0.5) * 2.5;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({
-      color: 0x38bdf8,
-      size: 0.045,
-      transparent: true,
-      opacity: 0.45,
-    });
-    const points = new THREE.Points(geo, mat);
-    scene.add(points);
-
-    let rafId = 0;
-    const startMs = performance.now();
-    const animate = () => {
-      rafId = window.requestAnimationFrame(animate);
-      const t = (performance.now() - startMs) * 0.001;
-      points.rotation.y = t * 0.035;
-      renderer.render(scene, camera);
-    };
-    animate();
-
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      renderer.dispose();
-    };
-  }, []);
-
+function AmbientPipelineBackdrop() {
   return (
     <div
-      ref={mountRef}
-      className="pointer-events-none absolute inset-0 z-0"
+      className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
       aria-hidden="true"
-    />
+    >
+      <div className="absolute -top-24 left-1/4 w-96 h-96 rounded-full bg-cyan-500/10 blur-[110px]" />
+      <div className="absolute -bottom-24 right-1/4 w-96 h-96 rounded-full bg-violet-500/10 blur-[110px]" />
+    </div>
   );
 }
 
@@ -712,12 +656,12 @@ export function ZorenIntroScene() {
           </div>
         </div>
 
-        {/* SÂN KHẤU REACT FLOW (@xyflow/react) + THREE.JS 3D */}
+        {/* SÂN KHẤU REACT FLOW (@xyflow/react) */}
         <div
           onMouseLeave={() => setHoveredStage(null)}
           className="relative w-full h-[460px] sm:h-[490px] rounded-[30px] bg-gradient-to-b from-[#070D22]/95 via-[#050918]/98 to-[#070E24]/95 border border-cyan-400/25 shadow-[0_28px_90px_-24px_rgba(34,211,238,0.22)] overflow-hidden"
         >
-          <ThreePipelineBackdrop />
+          <AmbientPipelineBackdrop />
 
           <ReactFlowProvider>
             <ReactFlow

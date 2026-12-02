@@ -1,0 +1,253 @@
+import React, { useEffect, useState } from 'react';
+import {
+  App as AntdApp,
+  Button,
+  Card,
+  Col,
+  Modal,
+  Row,
+  Spin,
+  Statistic,
+  Tag,
+  Typography,
+} from 'antd';
+import {
+  CheckCircleOutlined,
+  QrcodeOutlined,
+  ReloadOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
+import { apiClient } from '@/lib/api';
+import { useAuthStore } from '@/store/useAuthStore';
+
+const { Title, Text } = Typography;
+
+interface PricingPackage {
+  ma_goi: string;
+  ten_goi: string;
+  so_phut_cong_them: number;
+  gia_tien_vnd: number;
+  mo_ta?: string;
+}
+
+const FALLBACK_PACKAGES: PricingPackage[] = [
+  {
+    ma_goi: 'GOI_CO_BAN',
+    ten_goi: 'Gói Cơ Bản',
+    so_phut_cong_them: 30,
+    gia_tien_vnd: 49000,
+    mo_ta: 'Phù hợp cho video ngắn TikTok, Reels, Shorts.',
+  },
+  {
+    ma_goi: 'GOI_SANG_TAO',
+    ten_goi: 'Gói Sáng Tạo',
+    so_phut_cong_them: 120,
+    gia_tien_vnd: 159000,
+    mo_ta: 'Tiết kiệm nhất cho YouTuber và nhà sáng tạo nội dung.',
+  },
+  {
+    ma_goi: 'GOI_STUDIO',
+    ten_goi: 'Gói Studio',
+    so_phut_cong_them: 500,
+    gia_tien_vnd: 549000,
+    mo_ta: 'Dành cho đội nhóm sản xuất video số lượng lớn.',
+  },
+];
+
+export const BillingPage: React.FC = () => {
+  const { message } = AntdApp.useApp();
+  const { user, refreshProfile } = useAuthStore();
+
+  const [packages, setPackages] = useState<PricingPackage[]>(FALLBACK_PACKAGES);
+  const [loadingOrder, setLoadingOrder] = useState(false);
+  const [qrModal, setQrModal] = useState<{
+    open: boolean;
+    qrUrl?: string;
+    checkoutUrl?: string;
+    orderCode?: string | number;
+    amount?: number;
+    packageName?: string;
+  }>({ open: false });
+
+  useEffect(() => {
+    apiClient
+      .get('/billing/packages')
+      .then((res) => {
+        const list = res.data?.data;
+        if (Array.isArray(list) && list.length > 0) {
+          setPackages(list);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleBuyPackage = async (pkg: PricingPackage) => {
+    setLoadingOrder(true);
+    try {
+      const res = await apiClient.post('/billing/payos/create-payment', {
+        packageId: pkg.ma_goi,
+      });
+      const data = res.data?.data;
+      if (res.data?.success && data) {
+        setQrModal({
+          open: true,
+          qrUrl: data.qrCodeUrl || data.qrUrl,
+          checkoutUrl: data.checkoutUrl,
+          orderCode: data.orderCode,
+          amount: pkg.gia_tien_vnd,
+          packageName: pkg.ten_goi,
+        });
+      } else {
+        message.error(res.data?.message || 'Không thể khởi tạo đơn thanh toán.');
+      }
+    } catch (err: any) {
+      message.error(
+        err?.response?.data?.message ||
+          'Máy chủ thanh toán chưa sẵn sàng. Vui lòng thử lại sau.'
+      );
+    } finally {
+      setLoadingOrder(false);
+    }
+  };
+
+  const handleRefreshBalance = async () => {
+    try {
+      await refreshProfile();
+      message.success('Đã cập nhật số dư phút mới nhất từ máy chủ.');
+    } catch {
+      message.error('Không thể làm mới số dư.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <Title level={4} className="!text-white !mb-0.5">
+            Nạp phút &amp; Gói cước
+          </Title>
+          <Text type="secondary" className="text-xs">
+            Thanh toán tự động qua VietQR — số dư phút được cộng ngay lập tức vào tài khoản.
+          </Text>
+        </div>
+        <Button icon={<ReloadOutlined />} onClick={handleRefreshBalance}>
+          Làm mới số dư
+        </Button>
+      </div>
+
+      <Card className="zoren-card">
+        <Statistic
+          title="Số dư phút hiện có"
+          value={user?.so_phut_con_lai ?? 0}
+          suffix="phút"
+          prefix={<ThunderboltOutlined className="text-emerald-400" />}
+          valueStyle={{ color: '#34d399', fontWeight: 700 }}
+        />
+      </Card>
+
+      <Spin spinning={loadingOrder}>
+        <Row gutter={[16, 16]}>
+          {packages.map((pkg, idx) => (
+            <Col xs={24} md={8} key={pkg.ma_goi}>
+              <Card
+                className="zoren-card h-full flex flex-col justify-between"
+                title={
+                  <div className="flex items-center justify-between">
+                    <span>{pkg.ten_goi}</span>
+                    {idx === 1 && <Tag color="cyan">Phổ biến</Tag>}
+                  </div>
+                }
+              >
+                <div className="space-y-4">
+                  <div>
+                    <div className="text-3xl font-extrabold text-white">
+                      {pkg.gia_tien_vnd.toLocaleString('vi-VN')}₫
+                    </div>
+                    <Text className="text-cyan-400 font-semibold">
+                      +{pkg.so_phut_cong_them} phút xử lý video
+                    </Text>
+                  </div>
+                  <Text type="secondary" className="block text-xs min-h-[36px]">
+                    {pkg.mo_ta || 'Số dư phút không giới hạn thời gian sử dụng.'}
+                  </Text>
+                  <div className="space-y-1.5 text-xs text-slate-300">
+                    <div>
+                      <CheckCircleOutlined className="text-emerald-400 mr-2" />
+                      Xuất video MP4 &amp; phụ đề .SRT
+                    </div>
+                    <div>
+                      <CheckCircleOutlined className="text-emerald-400 mr-2" />
+                      Số dư không hết hạn theo tháng
+                    </div>
+                  </div>
+                  <Button
+                    type={idx === 1 ? 'primary' : 'default'}
+                    block
+                    size="large"
+                    icon={<QrcodeOutlined />}
+                    onClick={() => handleBuyPackage(pkg)}
+                  >
+                    Thanh toán VietQR
+                  </Button>
+                </div>
+              </Card>
+            </Col>
+          ))}
+        </Row>
+      </Spin>
+
+      <Modal
+        open={qrModal.open}
+        title={`Thanh toán ${qrModal.packageName || ''}`}
+        footer={[
+          <Button key="refresh" type="primary" onClick={handleRefreshBalance}>
+            Tôi đã chuyển khoản — Kiểm tra số dư
+          </Button>,
+          <Button key="close" onClick={() => setQrModal({ open: false })}>
+            Đóng
+          </Button>,
+        ]}
+        onCancel={() => setQrModal({ open: false })}
+        centered
+      >
+        <div className="text-center space-y-4 py-2">
+          {qrModal.qrUrl ? (
+            <img
+              src={qrModal.qrUrl}
+              alt="Mã VietQR thanh toán"
+              className="w-60 h-60 mx-auto rounded-xl bg-white p-2"
+            />
+          ) : (
+            <Text type="secondary">
+              Mở trang thanh toán PayOS để hoàn tất giao dịch.
+            </Text>
+          )}
+          <div>
+            <Text strong className="block text-base">
+              Số tiền: {(qrModal.amount || 0).toLocaleString('vi-VN')}₫
+            </Text>
+            {qrModal.orderCode && (
+              <Text type="secondary" className="text-xs">
+                Mã đơn hàng: #{qrModal.orderCode}
+              </Text>
+            )}
+          </div>
+          {qrModal.checkoutUrl && (
+            <Button
+              type="link"
+              onClick={() => {
+                if (window.zorenDesktop) {
+                  window.zorenDesktop.openExternal(qrModal.checkoutUrl!);
+                } else {
+                  window.open(qrModal.checkoutUrl, '_blank', 'noopener,noreferrer');
+                }
+              }}
+            >
+              Mở trang thanh toán trên trình duyệt
+            </Button>
+          )}
+        </div>
+      </Modal>
+    </div>
+  );
+};

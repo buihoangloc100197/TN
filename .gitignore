@@ -66,8 +66,10 @@ scratch_*.wav
 frame_*.jpg
 Data/*
 !Data/co-so-du-lieu-saas-ai.sql
+!Data/schema-zorenB-cloud.sql
 *.sql
 !Data/co-so-du-lieu-saas-ai.sql
+!Data/schema-zorenB-cloud.sql
 
 # Windows .exe build artifacts
 dist_exe/
@@ -77,3 +79,8 @@ packaging/*.spec
 # Security scan reports (ZAP)
 ZAP/
 zap-report.*
+
+# Electron Desktop build artifacts
+desktop/dist/
+desktop/dist-electron/
+desktop/release/

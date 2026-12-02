@@ -18,6 +18,102 @@ export class GoogleOAuthService {
     return (this.configService.get<string>('GOOGLE_CLIENT_ID') || '').trim();
   }
 
+  public getGoogleClientSecret(): string {
+    return (this.configService.get<string>('GOOGLE_CLIENT_SECRET') || '').trim();
+  }
+
+  private readonly desktopExchangeCodes = new Map<
+    string,
+    { sessionToken: string; user: any; expiresAt: number }
+  >();
+
+  public createDesktopOAuthState(): string {
+    const secret = this.getSigningSecret();
+    const payload = Buffer.from(
+      JSON.stringify({ nonce: crypto.randomBytes(12).toString('hex'), exp: Date.now() + 10 * 60 * 1000 }),
+      'utf8'
+    ).toString('base64url');
+    const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  public verifyDesktopOAuthState(state: string): boolean {
+    if (!state || !state.includes('.')) return false;
+    const [payload, sig] = state.split('.');
+    const expected = crypto
+      .createHmac('sha256', this.getSigningSecret())
+      .update(payload)
+      .digest('base64url');
+    if (sig !== expected) return false;
+    try {
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      return Boolean(decoded.exp && Date.now() <= decoded.exp);
+    } catch {
+      return false;
+    }
+  }
+
+  public async exchangeAuthorizationCode(
+    code: string,
+    redirectUri: string
+  ): Promise<GoogleTokenPayload> {
+    const clientId = this.getGoogleClientId();
+    const clientSecret = this.getGoogleClientSecret();
+    if (!clientId || !clientSecret) {
+      throw new BadRequestException({
+        message: 'Hệ thống chưa cấu hình đủ GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET.',
+      });
+    }
+
+    const params = new URLSearchParams({
+      code,
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code',
+    });
+
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+    const tokenData: any = await resp.json().catch(() => ({}));
+    if (!resp.ok || !tokenData.id_token) {
+      throw new UnauthorizedException({
+        message:
+          tokenData?.error_description ||
+          tokenData?.error ||
+          'Không thể đổi Google authorization code lấy token.',
+      });
+    }
+    return this.verifyGoogleIdToken(String(tokenData.id_token));
+  }
+
+  public createDesktopExchangeCode(sessionToken: string, user: any): string {
+    const now = Date.now();
+    for (const [k, v] of this.desktopExchangeCodes.entries()) {
+      if (v.expiresAt < now) this.desktopExchangeCodes.delete(k);
+    }
+    const code = crypto.randomBytes(24).toString('base64url');
+    this.desktopExchangeCodes.set(code, {
+      sessionToken,
+      user,
+      expiresAt: now + 90 * 1000, // hiệu lực 90 giây, dùng 1 lần
+    });
+    return code;
+  }
+
+  public consumeDesktopExchangeCode(
+    code: string
+  ): { sessionToken: string; user: any } | null {
+    const entry = this.desktopExchangeCodes.get(code);
+    if (!entry) return null;
+    this.desktopExchangeCodes.delete(code);
+    if (Date.now() > entry.expiresAt) return null;
+    return { sessionToken: entry.sessionToken, user: entry.user };
+  }
+
   // Xác thực Google ID Token trực tiếp với máy chủ Google OAuth 2.0
   public async verifyGoogleIdToken(idToken: string): Promise<GoogleTokenPayload> {
     const clientId = this.getGoogleClientId();

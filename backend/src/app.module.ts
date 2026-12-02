@@ -19,6 +19,7 @@ import { VideosController } from './presentation/controllers/videos.controller';
 import { StorageController } from './presentation/controllers/storage.controller';
 import { PaymentsController } from './presentation/controllers/payments.controller';
 import { SupportAndMonitoringController } from './presentation/controllers/support-monitoring.controller';
+import { DesktopController } from './presentation/controllers/desktop.controller';
 
 @Module({
   imports: [
@@ -73,6 +74,7 @@ import { SupportAndMonitoringController } from './presentation/controllers/suppo
     StorageController,
     PaymentsController,
     SupportAndMonitoringController,
+    DesktopController,
   ],
   providers: [
     SpExecutorService,

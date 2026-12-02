@@ -375,7 +375,7 @@ GO
 -- ====================================================================================================
 
 -- 1. TRIGGER: trg_kiem_tra_gioi_han_tai_khoan_theo_email
--- Nghiệp vụ cốt lõi: 1 địa chỉ email chỉ được phép đăng ký tối đa 2 tài khoản.
+-- Nghiệp vụ cốt lõi: Mỗi địa chỉ email hợp lệ chỉ được phép đăng ký DUY NHẤT 1 tài khoản.
 -- Nếu vượt quá giới hạn, kích hoạt ROLLBACK TRANSACTION để từ chối và báo lỗi.
 IF OBJECT_ID(N'dbo.trg_kiem_tra_gioi_han_tai_khoan_theo_email', N'TR') IS NOT NULL
     DROP TRIGGER dbo.trg_kiem_tra_gioi_han_tai_khoan_theo_email;
@@ -383,21 +383,22 @@ GO
 
 CREATE TRIGGER dbo.trg_kiem_tra_gioi_han_tai_khoan_theo_email
 ON dbo.nguoi_dung
-AFTER INSERT
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
 
-    -- Kiểm tra nếu có bất kỳ email nào trong bảng inserted vượt quá 2 tài khoản trên hệ thống
+    -- Kiểm tra nếu có bất kỳ email nào trong bảng inserted vượt quá 1 tài khoản trên hệ thống (không phân biệt hoa/thường)
     IF EXISTS (
-        SELECT nd.email
+        SELECT LOWER(LTRIM(RTRIM(nd.email)))
         FROM dbo.nguoi_dung nd
-        INNER JOIN inserted ins ON nd.email = ins.email
-        GROUP BY nd.email
-        HAVING COUNT(nd.ma_nguoi_dung) > 2
+        INNER JOIN inserted ins
+            ON LOWER(LTRIM(RTRIM(nd.email))) = LOWER(LTRIM(RTRIM(ins.email)))
+        GROUP BY LOWER(LTRIM(RTRIM(nd.email)))
+        HAVING COUNT(nd.ma_nguoi_dung) > 1
     )
     BEGIN
-        RAISERROR (N'LỖI RÀNG BUỘC CSDL: Một địa chỉ email chỉ được phép đăng ký tối đa 2 tài khoản trên hệ thống! Giao dịch đã bị ROLLBACK hủy bỏ.', 16, 1);
+        RAISERROR (N'LỖI RÀNG BUỘC CSDL: Mỗi địa chỉ email hợp lệ chỉ được phép đăng ký duy nhất 1 tài khoản trên hệ thống! Giao dịch đã bị ROLLBACK hủy bỏ.', 16, 1);
         ROLLBACK TRANSACTION;
         RETURN;
     END

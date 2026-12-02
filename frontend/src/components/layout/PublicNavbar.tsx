@@ -7,6 +7,7 @@ import { motion } from 'framer-motion';
 import {
   ChevronDown,
   CreditCard,
+  Download,
   HelpCircle,
   LayoutGrid,
   LogOut,
@@ -16,6 +17,7 @@ import {
   User,
   Zap,
 } from 'lucide-react';
+import { DESKTOP_RELEASE } from '@/lib/desktopRelease';
 import { useAppStore } from '@/store/useAppStore';
 import { apiClient } from '@/lib/api';
 import { formatRoleLabel, maskEmail } from '@/lib/formatters';
@@ -96,6 +98,12 @@ export function PublicNavbar({ transparent = false }: { transparent?: boolean })
             className="px-4 py-1.5 rounded-full hover:text-white hover:bg-white/[0.06] transition-all"
           >
             Bảng giá
+          </Link>
+          <Link
+            href="/#tai-ung-dung"
+            className="px-4 py-1.5 rounded-full text-cyan-300 hover:text-cyan-200 hover:bg-cyan-500/10 transition-all"
+          >
+            Tải App
           </Link>
         </nav>
 
@@ -214,16 +222,19 @@ export function PublicNavbar({ transparent = false }: { transparent?: boolean })
             <>
               <Link
                 href="/sign-in"
-                className="px-4 py-2 rounded-full text-sm font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-all"
+                className="hidden sm:inline-flex px-4 py-2 rounded-full text-sm font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-all"
               >
                 Đăng nhập
               </Link>
-              <Link
-                href="/sign-up"
-                className="px-4 py-2 rounded-full bg-gradient-to-r from-violet-600 to-indigo-500 hover:from-violet-500 hover:to-indigo-400 text-white text-sm font-medium transition-all shadow-[0_6px_22px_-6px_rgba(124,58,237,0.75)]"
+              <a
+                href={DESKTOP_RELEASE.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 text-sm font-bold transition-all shadow-[0_6px_22px_-6px_rgba(34,211,238,0.65)]"
               >
-                Bắt đầu miễn phí
-              </Link>
+                <Download className="w-4 h-4" />
+                <span>Tải App (.exe)</span>
+              </a>
             </>
           )}
         </div>

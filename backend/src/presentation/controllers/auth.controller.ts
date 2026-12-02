@@ -112,11 +112,15 @@ export class AuthAndUsersController {
         detail: sqlMsg,
       });
 
-      if (sqlMsg.includes('2 tài khoản') || sqlMsg.includes('ROLLBACK')) {
+      if (
+        sqlMsg.includes('1 tài khoản') ||
+        sqlMsg.includes('2 tài khoản') ||
+        sqlMsg.includes('ROLLBACK')
+      ) {
         throw new BadRequestException({
           errorCode: 'MAX_ACCOUNTS_EXCEEDED',
           message:
-            'LỖI RÀNG BUỘC TRIGGER CSDL: Một địa chỉ email chỉ được phép đăng ký tối đa 2 tài khoản trên hệ thống! Giao dịch đã bị ROLLBACK hủy bỏ.',
+            'Mỗi địa chỉ email hợp lệ chỉ được phép đăng ký duy nhất 1 tài khoản trên hệ thống!',
         });
       }
 
@@ -387,7 +391,7 @@ export class AuthAndUsersController {
       ip,
       userAgent: req.headers['user-agent'],
       result: 'THANH_CONG',
-      detail: `Xác thực Google OAuth thành công (${accounts?.length || 0}/2 tài khoản độc lập)`,
+      detail: `Xác thực Google OAuth thành công (${accounts?.length || 0}/1 tài khoản)`,
     });
 
     return {
@@ -596,11 +600,15 @@ export class AuthAndUsersController {
         detail: sqlMsg,
       });
 
-      if (sqlMsg.includes('2 tài khoản') || sqlMsg.includes('ROLLBACK')) {
+      if (
+        sqlMsg.includes('1 tài khoản') ||
+        sqlMsg.includes('2 tài khoản') ||
+        sqlMsg.includes('ROLLBACK')
+      ) {
         throw new BadRequestException({
           errorCode: 'MAX_ACCOUNTS_EXCEEDED',
           message:
-            'LỖI RÀNG BUỘC TRIGGER CSDL: Địa chỉ Email Google này đã đạt giới hạn tối đa 2 tài khoản độc lập trên hệ thống! Giao dịch đã bị ROLLBACK hủy bỏ.',
+            'Địa chỉ Gmail này đã được liên kết với 1 tài khoản trên hệ thống. Mỗi Gmail chỉ được tạo duy nhất 1 tài khoản!',
         });
       }
 

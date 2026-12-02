@@ -1,0 +1,594 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpException,
+  HttpStatus,
+  Logger,
+  Post,
+  Query,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import * as bcrypt from 'bcryptjs';
+import * as crypto from 'crypto';
+import { Response } from 'express';
+import { SpExecutorService } from '../../infrastructure/database/sp-executor.service';
+import { GoogleOAuthService } from '../../infrastructure/security/google-oauth.service';
+import {
+  SecurityResiliencyService,
+  SingleSessionGuard,
+} from '../../infrastructure/security/security.guard';
+import { MediaStorageService } from '../../infrastructure/storage/media-storage.service';
+
+interface DesktopJobPayload {
+  jobId: string;
+  userId: string;
+  minutesReserved: number;
+  maxDurationSec: number;
+  exp: number;
+}
+
+interface TranslatedSegment {
+  id: number;
+  start: number;
+  end: number;
+  originalText: string;
+  translatedText: string;
+}
+
+const LANG_NAMES: Record<string, string> = {
+  vi: 'Vietnamese',
+  en: 'English',
+  ja: 'Japanese',
+  ko: 'Korean',
+  zh: 'Chinese (Simplified)',
+};
+
+@Controller()
+export class DesktopController {
+  private readonly logger = new Logger(DesktopController.name);
+  private readonly committedJobIds = new Set<string>();
+  private readonly ephemeralSecret = crypto.randomBytes(32).toString('hex');
+
+  constructor(
+    private readonly spExecutor: SpExecutorService,
+    private readonly googleOAuth: GoogleOAuthService,
+    private readonly securityService: SecurityResiliencyService,
+    private readonly mediaStorage: MediaStorageService
+  ) {}
+
+  private getSigningSecret(): string {
+    const s = (process.env.SESSION_SECRET || '').trim();
+    return s || this.ephemeralSecret;
+  }
+
+  private signJobToken(payload: DesktopJobPayload): string {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', this.getSigningSecret())
+      .update(encoded)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  private verifyJobToken(token: string, expectedUserId: string): DesktopJobPayload {
+    if (!token || !token.includes('.')) {
+      throw new UnauthorizedException({ message: 'Mã phiên xử lý video không hợp lệ.' });
+    }
+    const [encoded, sig] = token.split('.');
+    const expected = crypto
+      .createHmac('sha256', this.getSigningSecret())
+      .update(encoded)
+      .digest('base64url');
+    if (sig !== expected) {
+      throw new UnauthorizedException({ message: 'Chữ ký phiên xử lý video không hợp lệ.' });
+    }
+    const payload = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as DesktopJobPayload;
+    if (!payload.exp || Date.now() > payload.exp) {
+      throw new UnauthorizedException({ message: 'Phiên xử lý video đã hết hạn.' });
+    }
+    if (payload.userId !== expectedUserId) {
+      throw new UnauthorizedException({ message: 'Phiên xử lý không khớp tài khoản hiện tại.' });
+    }
+    return payload;
+  }
+
+  // ============================================================================
+  // 1. GOOGLE OAUTH DEEP LINK CHO DESKTOP APP (RFC 8252: System Browser -> zoren://)
+  // ============================================================================
+
+  @Get('auth/google/desktop-start')
+  startDesktopGoogleOAuth(@Res() res: Response) {
+    const clientId = this.googleOAuth.getGoogleClientId();
+    if (!clientId) {
+      return res
+        .status(500)
+        .send('<h3>Hệ thống chưa cấu hình GOOGLE_CLIENT_ID trên máy chủ.</h3>');
+    }
+    const redirectUri = `${this.mediaStorage.getBackendOrigin()}/api/v1/auth/google/desktop-callback`;
+    const state = this.googleOAuth.createDesktopOAuthState();
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'openid email profile',
+      access_type: 'online',
+      prompt: 'select_account',
+      state,
+    });
+
+    return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+  }
+
+  @Get('auth/google/desktop-callback')
+  async handleDesktopGoogleCallback(
+    @Query('code') code: string,
+    @Query('state') state: string,
+    @Req() req: any,
+    @Res() res: Response
+  ) {
+    if (!code || !this.googleOAuth.verifyDesktopOAuthState(state)) {
+      return res
+        .status(400)
+        .send('<h3>Yêu cầu xác thực Google không hợp lệ hoặc đã hết hạn. Vui lòng thử lại từ ZOREN Studio.</h3>');
+    }
+
+    try {
+      const redirectUri = `${this.mediaStorage.getBackendOrigin()}/api/v1/auth/google/desktop-callback`;
+      const googleProfile = await this.googleOAuth.exchangeAuthorizationCode(code, redirectUri);
+
+      // Quy tắc mới: 1 Gmail = 1 tài khoản duy nhất
+      const existingAccounts = await this.spExecutor.executeSp(
+        `EXEC dbo.sp_lay_tai_khoan_theo_email @email = @0`,
+        [googleProfile.email]
+      );
+
+      let userId: string;
+      const deviceInfo = 'ZOREN Studio Desktop (Google OAuth)';
+
+      if (existingAccounts && existingAccounts.length > 0) {
+        userId = existingAccounts[0].ma_nguoi_dung;
+      } else {
+        // Tự động tạo đúng 1 tài khoản duy nhất cho Gmail này
+        const baseName = googleProfile.email
+          .split('@')[0]
+          .replace(/[^a-zA-Z0-9_]/g, '')
+          .slice(0, 16) || 'zoren_user';
+        const uniqueUsername = `${baseName}_${crypto.randomBytes(2).toString('hex')}`;
+        const randomPasswordHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 12);
+        const tempSession = `pending_${crypto.randomBytes(16).toString('hex')}`;
+
+        const createdRows = await this.spExecutor.executeSp(
+          `DECLARE @new_id UNIQUEIDENTIFIER;
+           EXEC dbo.sp_dang_ky_tai_khoan_tu_google
+             @ten_dang_nhap = @0,
+             @email = @1,
+             @mat_khau_ma_hoa = @2,
+             @ho_ten = @3,
+             @ma_google_id = @4,
+             @anh_dai_dien = @5,
+             @token_phien_moi = @6,
+             @thiet_bi = @7,
+             @ma_nguoi_dung_moi = @new_id OUTPUT;`,
+          [
+            uniqueUsername,
+            googleProfile.email,
+            randomPasswordHash,
+            googleProfile.fullName || uniqueUsername,
+            googleProfile.googleId,
+            googleProfile.avatar,
+            tempSession,
+            deviceInfo,
+          ]
+        );
+        userId = createdRows?.[0]?.ma_nguoi_dung;
+      }
+
+      const sessionToken = `${userId}:sess_${crypto.randomBytes(24).toString('hex')}`;
+      await this.spExecutor.executeSp(
+        `EXEC dbo.sp_cap_nhat_phien_don @ma_nguoi_dung = @0, @token_phien_moi = @1, @thiet_bi = @2`,
+        [userId, sessionToken, deviceInfo]
+      );
+
+      const profileRows = await this.spExecutor.executeSp(
+        `EXEC dbo.sp_lay_thong_tin_ho_so_nguoi_dung @ma_nguoi_dung = @0`,
+        [userId]
+      );
+      const fullProfile = profileRows?.[0];
+
+      await this.spExecutor.writeAuditLog({
+        userId,
+        action: 'DANG_NHAP_GOOGLE_DESKTOP',
+        target: `email:${googleProfile.email}`,
+        ip: req.ip || '127.0.0.1',
+        userAgent: req.headers['user-agent'],
+        result: 'THANH_CONG',
+        detail: `Đăng nhập ZOREN Studio Desktop qua Google (${googleProfile.email})`,
+      });
+
+      const desktopCode = this.googleOAuth.createDesktopExchangeCode(sessionToken, fullProfile);
+      const deepLinkUrl = `zoren://auth-callback?code=${encodeURIComponent(desktopCode)}`;
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'"
+      );
+      return res.send(`<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>Đăng nhập ZOREN Studio thành công</title>
+  <meta http-equiv="refresh" content="0;url=${deepLinkUrl}" />
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b0f19; color: #f1f5f9; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+    .card { background: #121827; border: 1px solid #23304a; border-radius: 16px; padding: 32px; max-width: 440px; text-align: center; }
+    a.btn { display: inline-block; margin-top: 18px; padding: 12px 24px; border-radius: 999px; background: #22d3ee; color: #06101c; font-weight: 700; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Xác thực Google thành công!</h2>
+    <p>Trình duyệt đang tự động mở lại ứng dụng <strong>ZOREN Studio</strong>. Bạn có thể đóng tab này sau khi ứng dụng hiện lên.</p>
+    <a class="btn" href="${deepLinkUrl}">Mở lại ZOREN Studio</a>
+  </div>
+</body>
+</html>`);
+    } catch (err: any) {
+      this.logger.error(`Desktop Google OAuth error: ${err?.message || err}`);
+      return res
+        .status(500)
+        .send('<h3>Không thể hoàn tất đăng nhập Google. Vui lòng thử lại từ ZOREN Studio.</h3>');
+    }
+  }
+
+  @Post('auth/google/desktop-exchange')
+  @HttpCode(HttpStatus.OK)
+  async exchangeDesktopCode(@Body() body: any) {
+    const code = String(body?.code || '').trim();
+    if (!code) {
+      throw new BadRequestException({ message: 'Thiếu mã xác thực Google từ Deep Link.' });
+    }
+    const result = this.googleOAuth.consumeDesktopExchangeCode(code);
+    if (!result) {
+      throw new UnauthorizedException({
+        message: 'Mã xác thực đã hết hạn hoặc đã được sử dụng. Vui lòng đăng nhập Google lại.',
+      });
+    }
+    return {
+      success: true,
+      data: result,
+    };
+  }
+
+  // ============================================================================
+  // 2. DESKTOP AI GATEWAY & SERVER-AUTHORITATIVE QUOTA (RESERVE -> PROCESS -> COMMIT)
+  // ============================================================================
+
+  @Post('desktop/jobs/reserve')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async reserveDesktopJob(@Body() body: any, @Req() req: any) {
+    const userId = req.user.ma_nguoi_dung;
+    this.securityService.checkRateLimit(`desktop_reserve:${userId}`, 20, 60);
+
+    const durationSeconds = Math.max(1, Number(body?.durationSeconds || 60));
+    const minutesNeeded = Math.max(1, Math.ceil(durationSeconds / 60));
+
+    const profileRows = await this.spExecutor.executeSp(
+      `EXEC dbo.sp_lay_thong_tin_ho_so_nguoi_dung @ma_nguoi_dung = @0`,
+      [userId]
+    );
+    const remaining = Number(profileRows?.[0]?.so_phut_con_lai ?? 0);
+
+    if (remaining < minutesNeeded) {
+      throw new HttpException(
+        {
+          errorCode: 'INSUFFICIENT_QUOTA',
+          message: `Số dư hiện có (${remaining} phút) không đủ để xử lý video ${minutesNeeded} phút. Vui lòng nạp thêm phút.`,
+          remainingMinutes: remaining,
+          requiredMinutes: minutesNeeded,
+        },
+        HttpStatus.PAYMENT_REQUIRED
+      );
+    }
+
+    const jobId = `djob_${crypto.randomBytes(12).toString('hex')}`;
+    const jobToken = this.signJobToken({
+      jobId,
+      userId,
+      minutesReserved: minutesNeeded,
+      maxDurationSec: durationSeconds + 30,
+      exp: Date.now() + 30 * 60 * 1000,
+    });
+
+    return {
+      success: true,
+      data: {
+        jobId,
+        jobToken,
+        minutesReserved: minutesNeeded,
+        remainingMinutes: remaining,
+      },
+    };
+  }
+
+  @Post('desktop/ai/process-audio')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async processDesktopAudio(@Body() body: any, @Req() req: any) {
+    const userId = req.user.ma_nguoi_dung;
+    const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
+
+    const audioBase64 = String(body?.audioBase64 || '').trim();
+    const sourceLang = String(body?.sourceLang || 'auto').trim().toLowerCase();
+    const targetLang = String(body?.targetLang || 'en').trim().toLowerCase();
+
+    if (!audioBase64) {
+      throw new BadRequestException({ message: 'Thiếu dữ liệu âm thanh nén để nhận diện.' });
+    }
+
+    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    if (audioBuffer.length > 25 * 1024 * 1024) {
+      throw new BadRequestException({ message: 'Tệp âm thanh nén vượt quá giới hạn 25 MB.' });
+    }
+
+    // Bước A: Nhận diện giọng nói bằng Groq Whisper (API Key giữ hoàn toàn trên Server)
+    const asrResult = await this.transcribeWithGroq(audioBuffer, sourceLang);
+    const actualDurationSec = Math.max(1, Math.round(asrResult.duration || job.maxDurationSec));
+    const actualMinutes = Math.max(1, Math.ceil(actualDurationSec / 60));
+
+    // Bước B: Dịch ngữ cảnh bằng bộ xoay tua miễn phí (Groq -> OpenRouter -> SambaNova)
+    const { segments, providerUsed } = await this.translateSegmentsRotating(
+      asrResult.segments,
+      asrResult.detectedLang || sourceLang,
+      targetLang
+    );
+
+    return {
+      success: true,
+      data: {
+        jobId: job.jobId,
+        detectedLang: asrResult.detectedLang || sourceLang,
+        targetLang,
+        actualDurationSec,
+        actualMinutes,
+        providerUsed,
+        segments,
+      },
+    };
+  }
+
+  @Post('desktop/jobs/commit')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async commitDesktopJob(@Body() body: any, @Req() req: any) {
+    const userId = req.user.ma_nguoi_dung;
+    const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
+
+    if (this.committedJobIds.has(job.jobId)) {
+      const profileRows = await this.spExecutor.executeSp(
+        `EXEC dbo.sp_lay_thong_tin_ho_so_nguoi_dung @ma_nguoi_dung = @0`,
+        [userId]
+      );
+      return {
+        success: true,
+        alreadyCommitted: true,
+        data: { remainingMinutes: Number(profileRows?.[0]?.so_phut_con_lai ?? 0) },
+      };
+    }
+
+    const minutesToDeduct = Math.max(
+      1,
+      Number(body?.actualMinutes || job.minutesReserved)
+    );
+
+    await this.spExecutor.executeSp(
+      `UPDATE dbo.han_muc_nguoi_dung
+       SET so_phut_con_lai = CASE WHEN so_phut_con_lai >= @0 THEN so_phut_con_lai - @0 ELSE 0 END,
+           so_phut_da_su_dung = so_phut_da_su_dung + @0,
+           ngay_cap_nhat = GETDATE()
+       WHERE ma_nguoi_dung = @1`,
+      [minutesToDeduct, userId]
+    );
+
+    this.committedJobIds.add(job.jobId);
+    if (this.committedJobIds.size > 5000) {
+      this.committedJobIds.clear();
+    }
+
+    await this.spExecutor.writeAuditLog({
+      userId,
+      action: 'XUAT_VIDEO_DESKTOP',
+      target: `job:${job.jobId}`,
+      ip: req.ip || '127.0.0.1',
+      userAgent: req.headers['user-agent'],
+      result: 'THANH_CONG',
+      detail: `Trừ ${minutesToDeduct} phút cho dự án Desktop "${String(body?.title || '').slice(0, 80)}"`,
+    });
+
+    const profileRows = await this.spExecutor.executeSp(
+      `EXEC dbo.sp_lay_thong_tin_ho_so_nguoi_dung @ma_nguoi_dung = @0`,
+      [userId]
+    );
+
+    return {
+      success: true,
+      data: {
+        minutesDeducted: minutesToDeduct,
+        remainingMinutes: Number(profileRows?.[0]?.so_phut_con_lai ?? 0),
+      },
+    };
+  }
+
+  // ============================================================================
+  // HELPER: GROQ WHISPER ASR + ROTATING FREE LLM TRANSLATION
+  // ============================================================================
+
+  private async transcribeWithGroq(
+    audioBuffer: Buffer,
+    sourceLang: string
+  ): Promise<{
+    detectedLang: string;
+    duration: number;
+    segments: Array<{ id: number; start: number; end: number; text: string }>;
+  }> {
+    const apiKey = (process.env.GROQ_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new BadRequestException({
+        message: 'Máy chủ chưa cấu hình GROQ_API_KEY cho bộ nhận diện giọng nói.',
+      });
+    }
+
+    const model = (process.env.GROQ_ASR_MODEL || 'whisper-large-v3-turbo').trim();
+    const form = new FormData();
+    const blob = new Blob([new Uint8Array(audioBuffer)], { type: 'audio/mpeg' });
+    form.append('file', blob, 'audio.mp3');
+    form.append('model', model);
+    form.append('response_format', 'verbose_json');
+    form.append('temperature', '0');
+    if (['vi', 'en', 'ja', 'ko', 'zh'].includes(sourceLang)) {
+      form.append('language', sourceLang);
+    }
+
+    const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    });
+
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new BadRequestException({
+        message: data?.error?.message || 'Không thể nhận diện giọng nói từ âm thanh.',
+      });
+    }
+
+    const rawSegments = Array.isArray(data.segments) ? data.segments : [];
+    const segments = rawSegments
+      .map((s: any, idx: number) => ({
+        id: idx + 1,
+        start: Number(s.start || 0),
+        end: Number(s.end || Number(s.start || 0) + 2),
+        text: String(s.text || '').trim(),
+      }))
+      .filter((s: any) => s.text.length > 0);
+
+    return {
+      detectedLang: String(data.language || sourceLang || 'auto'),
+      duration: Number(data.duration || 0),
+      segments,
+    };
+  }
+
+  private async translateSegmentsRotating(
+    segments: Array<{ id: number; start: number; end: number; text: string }>,
+    sourceLang: string,
+    targetLang: string
+  ): Promise<{ segments: TranslatedSegment[]; providerUsed: string }> {
+    if (segments.length === 0) {
+      return { segments: [], providerUsed: 'none' };
+    }
+
+    const targetName = LANG_NAMES[targetLang] || targetLang;
+    const providers = [
+      process.env.GROQ_API_KEY?.trim()
+        ? {
+            name: 'Groq',
+            url: 'https://api.groq.com/openai/v1/chat/completions',
+            key: process.env.GROQ_API_KEY.trim(),
+            model: (process.env.GROQ_CHAT_MODEL || 'llama-3.3-70b-versatile').trim(),
+          }
+        : null,
+      process.env.OPENROUTER_API_KEY?.trim()
+        ? {
+            name: 'OpenRouter',
+            url: 'https://openrouter.ai/api/v1/chat/completions',
+            key: process.env.OPENROUTER_API_KEY.trim(),
+            model: (process.env.OPENROUTER_MODEL || 'deepseek/deepseek-chat-v3-0324:free').trim(),
+          }
+        : null,
+      process.env.SAMBANOVA_API_KEY?.trim()
+        ? {
+            name: 'SambaNova',
+            url: 'https://api.sambanova.ai/v1/chat/completions',
+            key: process.env.SAMBANOVA_API_KEY.trim(),
+            model: (process.env.SAMBANOVA_MODEL || 'Meta-Llama-3.3-70B-Instruct').trim(),
+          }
+        : null,
+    ].filter(Boolean) as Array<{ name: string; url: string; key: string; model: string }>;
+
+    const compactInput = segments.map((s) => ({ id: s.id, text: s.text }));
+    const systemPrompt =
+      `You are a professional video subtitle and dubbing translator. ` +
+      `Translate all subtitle lines from ${sourceLang} to natural, spoken ${targetName}. ` +
+      `Keep translations concise so they fit the spoken timing. ` +
+      `Return ONLY a valid JSON array of objects: [{"id": number, "translated": string}]. No markdown or extra text.`;
+
+    for (const provider of providers) {
+      try {
+        const resp = await fetch(provider.url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${provider.key}`,
+          },
+          body: JSON.stringify({
+            model: provider.model,
+            temperature: 0.2,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: JSON.stringify(compactInput) },
+            ],
+          }),
+        });
+
+        if (!resp.ok) continue;
+        const json: any = await resp.json();
+        const content = String(json?.choices?.[0]?.message?.content || '').trim();
+        const match = content.match(/\[[\s\S]*\]/);
+        if (!match) continue;
+
+        const parsed = JSON.parse(match[0]) as Array<{ id: number; translated: string }>;
+        const map = new Map<number, string>();
+        for (const item of parsed) {
+          if (item && typeof item.id === 'number' && typeof item.translated === 'string') {
+            map.set(item.id, item.translated.trim());
+          }
+        }
+
+        const merged: TranslatedSegment[] = segments.map((s) => ({
+          id: s.id,
+          start: s.start,
+          end: s.end,
+          originalText: s.text,
+          translatedText: map.get(s.id) || s.text,
+        }));
+
+        return { segments: merged, providerUsed: `${provider.name}:${provider.model}` };
+      } catch (err: any) {
+        this.logger.warn(`Translate fallback from ${provider.name}: ${err?.message || err}`);
+      }
+    }
+
+    // Fallback an toàn giữ nguyên văn bản gốc nếu toàn bộ LLM gặp lỗi mạng
+    return {
+      segments: segments.map((s) => ({
+        id: s.id,
+        start: s.start,
+        end: s.end,
+        originalText: s.text,
+        translatedText: s.text,
+      })),
+      providerUsed: 'fallback-original',
+    };
+  }
+}

@@ -90,7 +90,7 @@ Phù hợp khi dùng chung VPS AWS 2 vCPU / 8 GB RAM (Dokploy + SQL Server chung
      # Bo dich xoay tua mien phi (dien >= 1 key, khuyen dung Groq + Cerebras + OpenRouter/NVIDIA)
      GROQ_API_KEY=<gsk_...>
      GROQ_ASR_MODEL=whisper-large-v3-turbo
-     GROQ_CHAT_MODEL=qwen/qwen3.8-27b
+     GROQ_CHAT_MODEL=llama-3.3-70b-versatile
      CEREBRAS_API_KEY=<optional_free_1M_tokens_day>
      OPENROUTER_API_KEY=<optional_free_deepseek_v3>
      NVIDIA_API_KEY=<optional_free_nvidia_nim>

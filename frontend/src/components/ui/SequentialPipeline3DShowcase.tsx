@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import dynamic from 'next/dynamic';
 import { AnimatePresence, motion } from 'framer-motion';
 import Tilt from 'react-parallax-tilt';
 import {
@@ -24,16 +23,8 @@ import {
 } from 'lucide-react';
 import { DetailedStepDemoPanel } from '@/components/ui/DetailedStepDemoPanel';
 
-const PipelineThreeStage = dynamic(
-  () =>
-    import('@/components/ui/PipelineThreeStage').then(
-      (mod) => mod.PipelineThreeStage
-    ),
-  { ssr: false, loading: () => null }
-);
-
 export type SequencePhase = 'orb' | 'form';
-type RightPreviewTab = 'demo' | 'three' | 'video';
+type RightPreviewTab = 'demo' | 'video';
 
 export interface ProjectPipelineStep {
   step: string;
@@ -691,11 +682,10 @@ export function SequentialPipeline3DShowcase() {
                       </div>
                     </div>
 
-                    {/* Preview Mode Switcher inside Form (Demo Mẫu / 3D Three.js / Video Thực tế) */}
+                    {/* Preview Mode Switcher inside Form (Demo Mẫu / Video Minh Họa) */}
                     <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950/90 border border-white/10 self-start shrink-0 text-xs">
                       {[
                         { id: 'demo', label: 'Demo Mẫu', icon: Sparkles },
-                        { id: 'three', label: '3D Three.js', icon: Cpu },
                         { id: 'video', label: 'Video Minh Họa', icon: Film },
                       ].map((t) => {
                         const TIcon = t.icon;
@@ -769,20 +759,10 @@ export function SequentialPipeline3DShowcase() {
                       </div>
                     </div>
 
-                    {/* RIGHT (7 Cols): Real Step Demo UI / Three.js 3D Engine / Real Video Preview */}
+                    {/* RIGHT (7 Cols): Real Step Demo UI / Real Video Preview */}
                     <div className="lg:col-span-7 flex flex-col justify-between">
                       {rightTab === 'demo' && (
                         <DetailedStepDemoPanel activeStepIndex={activeStepIndex} />
-                      )}
-
-                      {rightTab === 'three' && (
-                        <div className="h-full min-h-[340px]">
-                          <PipelineThreeStage
-                            activeStepIndex={activeStepIndex}
-                            stepTitle={currentStep.title}
-                            className="h-full"
-                          />
-                        </div>
                       )}
 
                       {rightTab === 'video' && (
