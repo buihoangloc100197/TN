@@ -151,9 +151,9 @@ export class AdminManagementController {
 
     const summaryRows = await this.spExecutor.executeSp(
       `SELECT
-         ISNULL(SUM(CASE WHEN gd.trang_thai_thanh_toan IN (N'THANH_CONG', N'PAID') THEN gd.so_tien ELSE 0 END), 0) AS totalRevenueVnd,
-         SUM(CASE WHEN gd.trang_thai_thanh_toan IN (N'THANH_CONG', N'PAID') THEN 1 ELSE 0 END) AS totalOrders,
-         ISNULL(SUM(CASE WHEN gd.trang_thai_thanh_toan IN (N'THANH_CONG', N'PAID') THEN gd.so_phut_cong_them ELSE 0 END), 0) AS totalMinutesSold,
+         ISNULL(SUM(CASE WHEN gd.trang_thai_thanh_toan IN (N'DA_THANH_TOAN', N'THANH_CONG', N'PAID') THEN gd.so_tien ELSE 0 END), 0) AS totalRevenueVnd,
+         SUM(CASE WHEN gd.trang_thai_thanh_toan IN (N'DA_THANH_TOAN', N'THANH_CONG', N'PAID') THEN 1 ELSE 0 END) AS totalOrders,
+         ISNULL(SUM(CASE WHEN gd.trang_thai_thanh_toan IN (N'DA_THANH_TOAN', N'THANH_CONG', N'PAID') THEN gd.so_phut_cong_them ELSE 0 END), 0) AS totalMinutesSold,
          COUNT(*) AS allRecords
        FROM dbo.giao_dich_thanh_toan gd
        INNER JOIN dbo.nguoi_dung u ON u.ma_nguoi_dung = gd.ma_nguoi_dung
@@ -177,7 +177,7 @@ export class AdminManagementController {
            ISNULL(SUM(so_tien), 0) AS amount,
            COUNT(*) AS orders
          FROM dbo.giao_dich_thanh_toan
-         WHERE trang_thai_thanh_toan IN (N'THANH_CONG', N'PAID')
+         WHERE trang_thai_thanh_toan IN (N'DA_THANH_TOAN', N'THANH_CONG', N'PAID')
          GROUP BY YEAR(ISNULL(thoi_gian_thanh_toan, ngay_tao))
          ORDER BY label ASC`
       );
@@ -189,7 +189,7 @@ export class AdminManagementController {
            ISNULL(SUM(so_tien), 0) AS amount,
            COUNT(*) AS orders
          FROM dbo.giao_dich_thanh_toan
-         WHERE trang_thai_thanh_toan IN (N'THANH_CONG', N'PAID')
+         WHERE trang_thai_thanh_toan IN (N'DA_THANH_TOAN', N'THANH_CONG', N'PAID')
            AND YEAR(ISNULL(thoi_gian_thanh_toan, ngay_tao)) = @0
          GROUP BY DATEPART(QUARTER, ISNULL(thoi_gian_thanh_toan, ngay_tao)), YEAR(ISNULL(thoi_gian_thanh_toan, ngay_tao))
          ORDER BY sortKey ASC`,
@@ -202,7 +202,7 @@ export class AdminManagementController {
            ISNULL(SUM(so_tien), 0) AS amount,
            COUNT(*) AS orders
          FROM dbo.giao_dich_thanh_toan
-         WHERE trang_thai_thanh_toan IN (N'THANH_CONG', N'PAID')
+         WHERE trang_thai_thanh_toan IN (N'DA_THANH_TOAN', N'THANH_CONG', N'PAID')
          GROUP BY CONVERT(VARCHAR(10), ISNULL(thoi_gian_thanh_toan, ngay_tao), 23)
          ORDER BY label DESC`
       );

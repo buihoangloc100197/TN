@@ -213,33 +213,21 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
       <div className="flex items-center justify-between px-4 pb-4 border-b border-white/[0.06]">
         {isAdminDomain ? (
           <a href={mainSiteUrl} className="flex items-center gap-2.5 group">
-            <div className="relative">
-              <img
-                src="/images/logo.png"
-                alt="Logo ZOREN"
-                className="w-9 h-9 rounded-xl object-cover border border-white/15 shadow-sm shrink-0"
-              />
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#090b14]" />
-            </div>
-            <div>
-              <span className="text-[15px] font-bold tracking-wider text-white block leading-none">ZOREN</span>
-              <span className="text-[10px] text-cyan-300/90 block mt-1 leading-none font-semibold">Về trang chủ ZOREN ↗</span>
-            </div>
+            <img
+              src="/images/logo.png"
+              alt="Logo ZOREN"
+              className="w-9 h-9 rounded-xl object-cover border border-white/15 shadow-sm shrink-0"
+            />
+            <span className="text-[16px] font-bold tracking-wider text-white leading-none">ZOREN</span>
           </a>
         ) : (
           <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="relative">
-              <img
-                src="/images/logo.png"
-                alt="Logo ZOREN"
-                className="w-9 h-9 rounded-xl object-cover border border-white/15 shadow-sm shrink-0"
-              />
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#090b14]" />
-            </div>
-            <div>
-              <span className="text-[15px] font-bold tracking-wider text-white block leading-none">ZOREN</span>
-              <span className="text-[10px] text-violet-300/80 block mt-1 leading-none font-semibold">Studio AI</span>
-            </div>
+            <img
+              src="/images/logo.png"
+              alt="Logo ZOREN"
+              className="w-9 h-9 rounded-xl object-cover border border-white/15 shadow-sm shrink-0"
+            />
+            <span className="text-[16px] font-bold tracking-wider text-white leading-none">ZOREN</span>
           </Link>
         )}
         <button
@@ -525,33 +513,39 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
                   </div>
                 </div>
 
-                <div className="mx-1 mb-2 rounded-2xl bg-[#090a10]/90 border border-white/[0.06] p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-zinc-400 flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5 text-violet-400" />
-                      Thời lượng còn lại
-                    </span>
-                    <span className="font-bold text-emerald-400">{quotaRemain} phút</span>
+                {!isAdminAccount && (
+                  <div className="mx-1 mb-2 rounded-2xl bg-[#090a10]/90 border border-white/[0.06] p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-zinc-400 flex items-center gap-1.5">
+                        <Zap className="w-3.5 h-3.5 text-violet-400" />
+                        Thời lượng còn lại
+                      </span>
+                      <span className="font-bold text-emerald-400">{quotaRemain} phút</span>
+                    </div>
+                    <Progress value={quotaRemain} max={quotaTotal} variant={quotaVariant} className="h-1" />
+                    <div className="flex justify-between text-[10px] text-zinc-600">
+                      <span>Đã nạp: {user?.tong_so_phut_da_mua ?? 0} phút</span>
+                      <span>Đã dùng: {user?.so_phut_da_su_dung ?? 0} phút</span>
+                    </div>
                   </div>
-                  <Progress value={quotaRemain} max={quotaTotal} variant={quotaVariant} className="h-1" />
-                  <div className="flex justify-between text-[10px] text-zinc-600">
-                    <span>Đã nạp: {user?.tong_so_phut_da_mua ?? 0} phút</span>
-                    <span>Đã dùng: {user?.so_phut_da_su_dung ?? 0} phút</span>
-                  </div>
-                </div>
+                )}
 
                 <DropdownMenuItem onSelect={() => router.push('/profile')}>
                   <User className="w-4 h-4 text-zinc-400" />
                   <span>Hồ sơ tài khoản</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => router.push('/result')}>
-                  <PlayCircle className="w-4 h-4 text-zinc-400" />
-                  <span>Kho thành phẩm</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => router.push('/billing/history')}>
-                  <History className="w-4 h-4 text-zinc-400" />
-                  <span>Lịch sử nạp phút & Giao dịch</span>
-                </DropdownMenuItem>
+                {!isAdminAccount && (
+                  <>
+                    <DropdownMenuItem onSelect={() => router.push('/result')}>
+                      <PlayCircle className="w-4 h-4 text-zinc-400" />
+                      <span>Kho thành phẩm</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => router.push('/billing/history')}>
+                      <History className="w-4 h-4 text-zinc-400" />
+                      <span>Lịch sử nạp phút & Giao dịch</span>
+                    </DropdownMenuItem>
+                  </>
+                )}
                 <DropdownMenuItem onSelect={() => router.push('/settings/security')}>
                   <ShieldCheck className="w-4 h-4 text-zinc-400" />
                   <span>Bảo mật & Mật khẩu</span>

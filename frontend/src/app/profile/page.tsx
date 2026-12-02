@@ -182,38 +182,11 @@ export default function ProfilePage() {
                 </p>
               </div>
             </div>
-
-            {/* Thông tin phụ: Ngày tham gia & Thiết bị */}
-            <div className="sm:text-right border-t sm:border-t-0 pt-4 sm:pt-0 border-[#1f2336] text-xs text-zinc-400 space-y-1.5 shrink-0">
-              {user?.ngay_tao && (
-                <p>
-                  Ngày tham gia:{' '}
-                  <strong className="text-zinc-200">
-                    {new Date(user.ngay_tao).toLocaleDateString('vi-VN')}
-                  </strong>
-                </p>
-              )}
-              {user?.thoi_gian_dang_nhap_cuoi && (
-                <p>
-                  Đăng nhập lần cuối:{' '}
-                  <strong className="text-zinc-200">
-                    {new Date(user.thoi_gian_dang_nhap_cuoi).toLocaleString('vi-VN')}
-                  </strong>
-                </p>
-              )}
-              <p>
-                Phương thức xác thực:{' '}
-                <strong className="text-violet-300">
-                  {user?.phuong_thuc_dang_ky === 'GOOGLE_OAUTH'
-                    ? 'Google OAuth 2.0'
-                    : 'Tài khoản & Mật khẩu'}
-                </strong>
-              </p>
-            </div>
           </div>
         </MagicCard>
 
-        {/* 4 THẺ THỐNG KÊ HOẠT ĐỘNG */}
+        {/* 4 THẺ THỐNG KÊ HOẠT ĐỘNG (chỉ hiển thị cho khách hàng) */}
+        {user?.vai_tro !== 'quan_tri_vien' && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-[#0e1018] border border-white/[0.07] rounded-2xl p-4 sm:p-5 space-y-1">
             <div className="flex items-center justify-between text-xs text-zinc-400">
@@ -263,8 +236,10 @@ export default function ProfilePage() {
             <p className="text-[11px] text-zinc-500">Giao dịch nạp gói PayOS</p>
           </div>
         </div>
+        )}
 
         {/* ĐIỀU HƯỚNG TAB TỐI GIẢN */}
+        {user?.vai_tro !== 'quan_tri_vien' && (
         <div className="inline-flex items-center gap-1 rounded-xl bg-[#0e1018] border border-white/[0.08] p-1 overflow-x-auto max-w-full">
           <button
             type="button"
@@ -318,6 +293,7 @@ export default function ProfilePage() {
             <span>Hỗ trợ ({tickets.length})</span>
           </button>
         </div>
+        )}
 
         {/* NỘI DUNG TỪNG TAB DỮ LIỆU */}
         {activeTab === 'info' && (
@@ -411,40 +387,42 @@ export default function ProfilePage() {
 
             {/* Chi tiết hạn mức và trạng thái bảo mật */}
             <div className="lg:col-span-5 space-y-5">
-              <div className="glass-surface rounded-3xl p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-white">
-                    Chi tiết hạn mức thời lượng
-                  </span>
-                  <Zap className="w-4 h-4 text-violet-400" />
+              {user?.vai_tro !== 'quan_tri_vien' && (
+                <div className="glass-surface rounded-3xl p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white">
+                      Chi tiết hạn mức thời lượng
+                    </span>
+                    <Zap className="w-4 h-4 text-violet-400" />
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 text-center">
+                    <div className="bg-[#090a0f] border border-[#1f2336] rounded-xl p-3">
+                      <p className="text-lg font-bold text-emerald-400">
+                        {user?.so_phut_con_lai ?? 0}p
+                      </p>
+                      <p className="text-xs text-zinc-400 mt-0.5">Khả dụng</p>
+                    </div>
+                    <div className="bg-[#090a0f] border border-[#1f2336] rounded-xl p-3">
+                      <p className="text-lg font-bold text-violet-300">
+                        {user?.tong_so_phut_da_mua ?? 0}p
+                      </p>
+                      <p className="text-xs text-zinc-400 mt-0.5">Đã nạp</p>
+                    </div>
+                    <div className="bg-[#090a0f] border border-[#1f2336] rounded-xl p-3">
+                      <p className="text-lg font-bold text-amber-300">
+                        {user?.so_phut_da_su_dung ?? 0}p
+                      </p>
+                      <p className="text-xs text-zinc-400 mt-0.5">Đã dùng</p>
+                    </div>
+                  </div>
+                  <Link
+                    href="/pricing"
+                    className="block w-full text-center py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-sm font-semibold text-white transition-colors shadow-md"
+                  >
+                    Nạp thêm phút xử lý video →
+                  </Link>
                 </div>
-                <div className="grid grid-cols-3 gap-3 text-center">
-                  <div className="bg-[#090a0f] border border-[#1f2336] rounded-xl p-3">
-                    <p className="text-lg font-bold text-emerald-400">
-                      {user?.so_phut_con_lai ?? 0}p
-                    </p>
-                    <p className="text-xs text-zinc-400 mt-0.5">Khả dụng</p>
-                  </div>
-                  <div className="bg-[#090a0f] border border-[#1f2336] rounded-xl p-3">
-                    <p className="text-lg font-bold text-violet-300">
-                      {user?.tong_so_phut_da_mua ?? 0}p
-                    </p>
-                    <p className="text-xs text-zinc-400 mt-0.5">Đã nạp</p>
-                  </div>
-                  <div className="bg-[#090a0f] border border-[#1f2336] rounded-xl p-3">
-                    <p className="text-lg font-bold text-amber-300">
-                      {user?.so_phut_da_su_dung ?? 0}p
-                    </p>
-                    <p className="text-xs text-zinc-400 mt-0.5">Đã dùng</p>
-                  </div>
-                </div>
-                <Link
-                  href="/pricing"
-                  className="block w-full text-center py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-sm font-semibold text-white transition-colors shadow-md"
-                >
-                  Nạp thêm phút xử lý video →
-                </Link>
-              </div>
+              )}
 
               <div className="glass-surface rounded-3xl p-6 space-y-3 text-sm text-zinc-400">
                 <p className="font-semibold text-zinc-200 flex items-center gap-2">

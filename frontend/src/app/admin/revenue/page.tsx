@@ -346,6 +346,7 @@ export default function AdminRevenuePage() {
                       <td className="px-4 py-3.5">
                         <Badge
                           variant={
+                            tx.trang_thai_thanh_toan === 'DA_THANH_TOAN' ||
                             tx.trang_thai_thanh_toan === 'THANH_CONG' ||
                             tx.trang_thai_thanh_toan === 'PAID'
                               ? 'success'
