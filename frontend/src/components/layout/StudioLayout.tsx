@@ -107,8 +107,6 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
 
   const workspaceNav = [
     { href: '/dashboard', label: 'Tổng quan', icon: LayoutGrid },
-    { href: '/upload', label: 'Tải video lên', icon: Upload },
-    { href: '/pipeline/progress', label: 'Tiến trình xử lý', icon: Cpu },
     { href: '/result', label: 'Kho thành phẩm', icon: PlayCircle },
   ];
 
@@ -424,39 +422,17 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
             </nav>
           </div>
 
-          {/* Quick Studio Actions Bar (chỉ hiển thị cho khách hàng, Admin chỉ chuyên quản trị) */}
+          {/* Nút tải Desktop App gọn gàng thay thế thanh xử lý cũ trên Web */}
           {!isAdminAccount && (
-            <div className="hidden xl:flex items-center gap-1.5 rounded-full bg-white/[0.03] border border-white/[0.07] p-1">
-              <Link
-                href="/upload"
-                className={cn(
-                  'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
-                  pathname === '/upload' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white'
-                )}
+            <div className="hidden xl:flex items-center">
+              <a
+                href="https://github.com/buihoangloc100197/TN/releases/latest/download/ZOREN-Studio-Setup.exe"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-1.5 rounded-full text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 transition-colors"
               >
-                <Upload className="w-3 h-3" />
-                <span>Tải video</span>
-              </Link>
-              <Link
-                href="/pipeline/progress"
-                className={cn(
-                  'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
-                  pathname.startsWith('/pipeline') ? 'bg-cyan-600 text-white' : 'text-zinc-400 hover:text-white'
-                )}
-              >
-                <Cpu className="w-3 h-3" />
-                <span>5 Bước AI</span>
-              </Link>
-              <Link
-                href="/result"
-                className={cn(
-                  'px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5',
-                  pathname === '/result' ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:text-white'
-                )}
-              >
-                <PlayCircle className="w-3 h-3" />
-                <span>Thành phẩm</span>
-              </Link>
+                Tải ZOREN Studio Desktop để xử lý video ↗
+              </a>
             </div>
           )}
 

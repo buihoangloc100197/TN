@@ -75,6 +75,7 @@ export const NewProjectPage: React.FC<{
     'dubbing'
   );
   const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [hideOriginalSub, setHideOriginalSub] = useState(true);
   const [exportDir, setExportDir] = useState(defaultExportDir);
 
   // Tiến trình bước 3
@@ -341,97 +342,129 @@ export const NewProjectPage: React.FC<{
         </Card>
       )}
 
-      {/* BƯỚC 2: CẤU HÌNH CHUYỂN NGỮ */}
+      {/* BƯỚC 2: CẤU HÌNH CHUYỂN NGỮ (Tối giản, chỉ giữ thông số cốt lõi, bố cục 2 cột gọn gàng) */}
       {step === 1 && (
-        <Card className="zoren-card">
-          <Form layout="vertical" size="large" className="max-w-3xl mx-auto">
-            <Form.Item label="Tên dự án">
-              <Input
-                value={projectTitle}
-                onChange={(e) => setProjectTitle(e.target.value)}
-                placeholder="Nhập tên dự án video..."
-              />
-            </Form.Item>
-
-            <Row gutter={16}>
-              <Col xs={24} md={12}>
-                <Form.Item label="Ngôn ngữ gốc trong video">
-                  <Select
-                    value={sourceLang}
-                    onChange={setSourceLang}
-                    options={LANG_OPTIONS}
+        <Row gutter={[20, 20]}>
+          {/* Cột trái (14 cột): Cấu hình ngôn ngữ & giọng đọc */}
+          <Col xs={24} lg={14}>
+            <Card className="zoren-card h-full" title="Thiết lập chuyển ngữ & giọng đọc">
+              <Form layout="vertical" size="large">
+                <Form.Item label="Tên dự án">
+                  <Input
+                    value={projectTitle}
+                    onChange={(e) => setProjectTitle(e.target.value)}
+                    placeholder="Nhập tên dự án video..."
                   />
                 </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item label="Ngôn ngữ muốn chuyển sang">
-                  <Select
-                    value={targetLang}
-                    onChange={setTargetLang}
-                    options={TARGET_LANG_OPTIONS}
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
 
-            <Row gutter={16}>
-              <Col xs={24} md={12}>
-                <Form.Item label="Chế độ âm thanh đầu ra">
-                  <Radio.Group
-                    value={audioMode}
-                    onChange={(e) => setAudioMode(e.target.value)}
-                    optionType="button"
-                    buttonStyle="solid"
-                    className="w-full"
-                  >
-                    <Radio.Button value="dubbing" className="w-1/2 text-center">
-                      <SoundOutlined /> Lồng tiếng + Giữ nhạc nền
-                    </Radio.Button>
-                    <Radio.Button value="subtitle_only" className="w-1/2 text-center">
-                      Chỉ giữ âm gốc + Phụ đề
-                    </Radio.Button>
-                  </Radio.Group>
-                </Form.Item>
-              </Col>
+                <Row gutter={12}>
+                  <Col xs={24} sm={12}>
+                    <Form.Item label="Ngôn ngữ gốc">
+                      <Select
+                        value={sourceLang}
+                        onChange={setSourceLang}
+                        options={LANG_OPTIONS}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} sm={12}>
+                    <Form.Item label="Chuyển sang ngôn ngữ">
+                      <Select
+                        value={targetLang}
+                        onChange={setTargetLang}
+                        options={TARGET_LANG_OPTIONS}
+                      />
+                    </Form.Item>
+                  </Col>
+                </Row>
 
-              <Col xs={24} md={12}>
-                <Form.Item label="Giọng lồng tiếng">
-                  <Radio.Group
-                    disabled={audioMode === 'subtitle_only'}
-                    value={voiceGender}
-                    onChange={(e) => setVoiceGender(e.target.value)}
-                    optionType="button"
-                    className="w-full"
-                  >
-                    <Radio.Button value="female" className="w-1/2 text-center">
-                      Giọng Nữ tự nhiên
-                    </Radio.Button>
-                    <Radio.Button value="male" className="w-1/2 text-center">
-                      Giọng Nam trầm ấm
-                    </Radio.Button>
-                  </Radio.Group>
-                </Form.Item>
-              </Col>
-            </Row>
+                <Form.Item label="Chế độ đầu ra">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setAudioMode('dubbing')}
+                      className={`text-left p-4 rounded-2xl border transition-all ${
+                        audioMode === 'dubbing'
+                          ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                          : 'bg-[#0c111f] border-slate-800 text-slate-400 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="font-semibold text-sm flex items-center gap-2">
+                        <SoundOutlined className="text-cyan-400" />
+                        <span>Lồng tiếng AI</span>
+                      </div>
+                      <div className="text-xs text-slate-400 mt-1">
+                        Thay lời thoại mới &amp; giữ nhạc nền gốc
+                      </div>
+                    </button>
 
-            <Row gutter={16} align="middle">
-              <Col xs={24} md={12}>
-                <Form.Item label="Gắn phụ đề đồng bộ trực tiếp lên video">
-                  <Space>
+                    <button
+                      type="button"
+                      onClick={() => setAudioMode('subtitle_only')}
+                      className={`text-left p-4 rounded-2xl border transition-all ${
+                        audioMode === 'subtitle_only'
+                          ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                          : 'bg-[#0c111f] border-slate-800 text-slate-400 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="font-semibold text-sm">Chỉ ghép phụ đề</div>
+                      <div className="text-xs text-slate-400 mt-1">
+                        Giữ nguyên giọng gốc &amp; thêm phụ đề dịch
+                      </div>
+                    </button>
+                  </div>
+                </Form.Item>
+
+                {audioMode === 'dubbing' && (
+                  <Form.Item label="Giọng đọc lồng tiếng" className="!mb-0">
+                    <Radio.Group
+                      value={voiceGender}
+                      onChange={(e) => setVoiceGender(e.target.value)}
+                      optionType="button"
+                      buttonStyle="solid"
+                      className="w-full"
+                    >
+                      <Radio.Button value="female" className="w-1/2 text-center">
+                        Giọng Nữ tự nhiên
+                      </Radio.Button>
+                      <Radio.Button value="male" className="w-1/2 text-center">
+                        Giọng Nam trầm ấm
+                      </Radio.Button>
+                    </Radio.Group>
+                  </Form.Item>
+                )}
+              </Form>
+            </Card>
+          </Col>
+
+          {/* Cột phải (10 cột): Phụ đề, Nơi lưu & Khởi chạy */}
+          <Col xs={24} lg={10}>
+            <Card className="zoren-card h-full flex flex-col justify-between" title="Tùy chọn xuất bản">
+              <div className="space-y-5">
+                <div className="space-y-3 rounded-2xl bg-[#0c111f] border border-slate-800 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium text-white">Gắn phụ đề lên video</div>
+                      <div className="text-xs text-slate-400">Tự động xuất kèm tệp .SRT</div>
+                    </div>
                     <Switch checked={burnSubtitles} onChange={setBurnSubtitles} />
-                    <Text type="secondary" className="text-xs">
-                      {burnSubtitles
-                        ? 'Có hiển thị phụ đề chạy từng từ + xuất kèm file .SRT'
-                        : 'Chỉ xuất riêng file phụ đề .SRT'}
-                    </Text>
-                  </Space>
-                </Form.Item>
-              </Col>
+                  </div>
 
-              <Col xs={24} md={12}>
-                <Form.Item label="Thư mục lưu thành phẩm trên máy">
+                  <div className="border-t border-slate-800 pt-3 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium text-white">Che phụ đề gốc</div>
+                      <div className="text-xs text-slate-400">Tránh chồng chữ khi video có sub sẵn</div>
+                    </div>
+                    <Switch checked={hideOriginalSub} onChange={setHideOriginalSub} />
+                  </div>
+                </div>
+
+                <div>
+                  <Text className="text-xs text-slate-400 block mb-1.5">
+                    Thư mục lưu thành phẩm trên máy
+                  </Text>
                   <Space.Compact className="w-full">
-                    <Input value={exportDir} readOnly />
+                    <Input value={exportDir} readOnly size="middle" />
                     <Button
                       icon={<FolderOpenOutlined />}
                       onClick={handlePickExportDir}
@@ -439,30 +472,43 @@ export const NewProjectPage: React.FC<{
                       Đổi
                     </Button>
                   </Space.Compact>
-                </Form.Item>
-              </Col>
-            </Row>
+                </div>
 
-            <div className="flex items-center justify-between pt-4 border-t border-slate-800">
-              <Button
-                size="large"
-                icon={<ArrowLeftOutlined />}
-                onClick={() => setStep(0)}
-              >
-                Quay lại
-              </Button>
-              <Button
-                type="primary"
-                size="large"
-                icon={<PlayCircleOutlined />}
-                disabled={!hasEnoughMinutes}
-                onClick={handleStartProcessing}
-              >
-                Bắt đầu chuyển ngữ ({estimatedMinutes} phút)
-              </Button>
-            </div>
-          </Form>
-        </Card>
+                <div className="rounded-2xl bg-cyan-500/[0.07] border border-cyan-500/25 p-4 flex items-center justify-between">
+                  <div>
+                    <div className="text-xs text-slate-400">Ước tính sử dụng</div>
+                    <div className="text-lg font-bold text-cyan-300">{estimatedMinutes} phút</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xs text-slate-400">Số dư hiện có</div>
+                    <div className="text-sm font-semibold text-emerald-400">{remainingMinutes} phút</div>
+                  </div>
+                </div>
+
+                <Space direction="vertical" className="w-full pt-2">
+                  <Button
+                    type="primary"
+                    size="large"
+                    block
+                    icon={<PlayCircleOutlined />}
+                    disabled={!hasEnoughMinutes}
+                    onClick={handleStartProcessing}
+                  >
+                    Bắt đầu xử lý ngay
+                  </Button>
+                  <Button
+                    size="middle"
+                    block
+                    icon={<ArrowLeftOutlined />}
+                    onClick={() => setStep(0)}
+                  >
+                    Chọn lại video khác
+                  </Button>
+                </Space>
+              </div>
+            </Card>
+          </Col>
+        </Row>
       )}
 
       {/* BƯỚC 3: TIẾN TRÌNH XỬ LÝ REALTIME */}

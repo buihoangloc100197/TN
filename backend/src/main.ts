@@ -28,6 +28,85 @@ async function bootstrap() {
     expressApp.use(express.json({ limit: '35mb' }));
     expressApp.use(express.urlencoded({ extended: true, limit: '35mb' }));
   }
+  // Global Zero-Trust Input Guard: Chống SQLi (1=1, OR "", UNION SELECT, ;--) và kiểm tra định dạng ID chống IDOR
+  const SQLI_PATTERNS = [
+    /(?:'|"|`)?\s*\b(?:or|and)\b\s+(?:'[^']*'\s*=\s*'[^']*'|"[^"]*"\s*=\s*"[^"]*"|\d+\s*=\s*\d+|true\b)/i,
+    /\bunion\s+(?:all\s+)?select\b/i,
+    /;\s*(?:drop|delete|truncate|alter|exec|execute|xp_cmdshell|shutdown)\b/i,
+    /--(?:\s|$)|\/\*/,
+  ];
+  const SKIP_SCAN_KEYS = new Set([
+    'audioBase64',
+    'credential',
+    'googleToken',
+    'password',
+    'newPassword',
+    'currentPassword',
+    'confirmPassword',
+    'du_lieu_webhook_goc',
+  ]);
+  const hasSqlInjection = (val: unknown, depth = 0): boolean => {
+    if (depth > 5 || val === null || val === undefined) return false;
+    if (typeof val === 'string') {
+      if (val.length > 4000) return false;
+      return SQLI_PATTERNS.some((re) => re.test(val));
+    }
+    if (Array.isArray(val)) {
+      return val.some((item) => hasSqlInjection(item, depth + 1));
+    }
+    if (typeof val === 'object') {
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (SKIP_SCAN_KEYS.has(k)) continue;
+        if (hasSqlInjection(v, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  app.use((req: any, res: any, next: () => void) => {
+    const reqPath = String(req.path || '');
+    // Kiểm tra chặt UUID cho các đường dẫn chứa ID tài nguyên (chống IDOR / SQLi qua path param)
+    const idMatch = reqPath.match(
+      /^\/api\/v1\/(?:videos|admin\/users|admin\/videos)\/([^/]+)(?:\/|$)/
+    );
+    if (
+      idMatch &&
+      !['presigned-upload-url', 'ai-capabilities'].includes(idMatch[1]) &&
+      !UUID_RE.test(idMatch[1])
+    ) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'INVALID_RESOURCE_ID',
+        message: 'Mã định danh tài nguyên không hợp lệ.',
+      });
+    }
+
+    // Chặn các chuỗi tấn công SQL Injection (1=1, OR "", UNION SELECT...) từ query/body
+    if (hasSqlInjection(req.query) || hasSqlInjection(req.body)) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'SECURITY_INPUT_REJECTED',
+        message: 'Dữ liệu đầu vào chứa ký tự hoặc cú pháp không được phép.',
+      });
+    }
+
+    // Không tin tưởng các trường quyền/số dư do client tự gửi lên ở route người dùng thường
+    if (
+      req.body &&
+      typeof req.body === 'object' &&
+      !reqPath.startsWith('/api/v1/admin/') &&
+      !reqPath.startsWith('/api/v1/payments/webhook')
+    ) {
+      delete req.body.vai_tro;
+      delete req.body.so_phut_con_lai;
+      delete req.body.tong_so_phut_da_mua;
+      delete req.body.ma_nguoi_dung;
+    }
+
+    return next();
+  });
+
   app.use((_req: any, res: any, next: () => void) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
