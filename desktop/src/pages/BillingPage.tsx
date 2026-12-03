@@ -5,6 +5,7 @@ import {
   Card,
   Col,
   Modal,
+  Result,
   Row,
   Spin,
   Statistic,
@@ -13,6 +14,7 @@ import {
 } from 'antd';
 import {
   CheckCircleOutlined,
+  LoadingOutlined,
   QrcodeOutlined,
   ReloadOutlined,
   ThunderboltOutlined,
@@ -70,10 +72,12 @@ export const BillingPage: React.FC = () => {
   const [loadingOrder, setLoadingOrder] = useState(false);
   const [qrModal, setQrModal] = useState<{
     open: boolean;
+    paid?: boolean;
     qrUrl?: string;
-    checkoutUrl?: string;
+    checkoutToken?: string;
     orderCode?: string | number;
     amount?: number;
+    quotaMinutes?: number;
     packageName?: string;
     bankName?: string;
     accountName?: string;
@@ -92,6 +96,41 @@ export const BillingPage: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  // Tự động đối soát trạng thái thanh toán với PayOS mỗi 3.5 giây khi hộp thoại QR đang mở
+  useEffect(() => {
+    if (!qrModal.open || qrModal.paid || !qrModal.orderCode || !qrModal.checkoutToken) {
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await apiClient.get(
+          `/payments/order-status/${qrModal.orderCode}`,
+          { params: { s: qrModal.checkoutToken } }
+        );
+        const st = res.data?.data;
+        const isPaid =
+          Boolean(st?.settled) ||
+          st?.status === 'PAID' ||
+          st?.status === 'DA_THANH_TOAN';
+        if (!cancelled && isPaid) {
+          setQrModal((prev) => ({ ...prev, paid: true }));
+          await refreshProfile().catch(() => {});
+          message.success('Thanh toán thành công! Số dư phút đã được cộng tự động.');
+        }
+      } catch {
+        // Bỏ qua lỗi mạng tạm thời trong lúc chờ chuyển khoản
+      }
+    };
+
+    const timer = window.setInterval(poll, 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [qrModal.open, qrModal.paid, qrModal.orderCode, qrModal.checkoutToken, refreshProfile, message]);
+
   const handleBuyPackage = async (pkg: PricingPackage) => {
     setLoadingOrder(true);
     try {
@@ -102,10 +141,12 @@ export const BillingPage: React.FC = () => {
       if (res.data?.success && data) {
         setQrModal({
           open: true,
+          paid: false,
           qrUrl: data.qrImageUrl || data.qrCodeUrl,
-          checkoutUrl: data.checkoutUrl,
+          checkoutToken: data.checkoutToken,
           orderCode: data.orderCode,
           amount: data.amount || pkg.gia_tien_vnd,
+          quotaMinutes: data.quotaMinutes || pkg.so_phut_quy_doi || pkg.so_phut_cong_them,
           packageName: data.packageName || pkg.ten_goi,
           bankName: data.bankName,
           accountName: data.accountName,
@@ -214,9 +255,6 @@ export const BillingPage: React.FC = () => {
         open={qrModal.open}
         title={`Thanh toán ${qrModal.packageName || ''}`}
         footer={[
-          <Button key="refresh" type="primary" onClick={handleRefreshBalance}>
-            Tôi đã chuyển khoản — Kiểm tra số dư
-          </Button>,
           <Button key="close" onClick={() => setQrModal({ open: false })}>
             Đóng
           </Button>,
@@ -224,48 +262,42 @@ export const BillingPage: React.FC = () => {
         onCancel={() => setQrModal({ open: false })}
         centered
       >
-        <div className="text-center space-y-4 py-2">
-          {qrModal.qrUrl ? (
-            <img
-              src={qrModal.qrUrl}
-              alt="Mã VietQR thanh toán"
-              className="w-60 h-60 mx-auto rounded-xl bg-white p-2"
-            />
-          ) : (
-            <Text type="secondary">
-              Mở trang thanh toán PayOS để hoàn tất giao dịch.
-            </Text>
-          )}
-          <div>
-            <Text strong className="block text-base">
-              Số tiền: {(qrModal.amount || 0).toLocaleString('vi-VN')}₫
-            </Text>
-            {qrModal.bankName && (
-              <Text className="block text-xs text-slate-300 mt-1">
-                {qrModal.bankName} • {qrModal.accountName} ({qrModal.accountNumber})
-              </Text>
+        {qrModal.paid ? (
+          <Result
+            status="success"
+            title="Thanh toán thành công!"
+            subTitle={`Hệ thống đã tự động xác nhận từ ngân hàng và cộng +${qrModal.quotaMinutes || 0} phút vào tài khoản của bạn.`}
+          />
+        ) : (
+          <div className="text-center space-y-4 py-2">
+            {qrModal.qrUrl && (
+              <img
+                src={qrModal.qrUrl}
+                alt="Mã VietQR thanh toán"
+                className="w-60 h-60 mx-auto rounded-xl bg-white p-2"
+              />
             )}
-            {qrModal.orderCode && (
-              <Text type="secondary" className="text-xs block mt-0.5">
-                Mã đơn hàng: #{qrModal.orderCode}
+            <div>
+              <Text strong className="block text-base">
+                Số tiền: {(qrModal.amount || 0).toLocaleString('vi-VN')}₫
               </Text>
-            )}
+              {qrModal.bankName && (
+                <Text className="block text-xs text-slate-300 mt-1">
+                  {qrModal.bankName} • {qrModal.accountName} ({qrModal.accountNumber})
+                </Text>
+              )}
+              {qrModal.orderCode && (
+                <Text type="secondary" className="text-xs block mt-0.5">
+                  Mã đơn hàng: #{qrModal.orderCode}
+                </Text>
+              )}
+            </div>
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-300">
+              <LoadingOutlined spin />
+              <span>Đang chờ thanh toán — hệ thống tự động xác nhận ngay khi bạn quét mã</span>
+            </div>
           </div>
-          {qrModal.checkoutUrl && (
-            <Button
-              type="link"
-              onClick={() => {
-                if (window.zorenDesktop) {
-                  window.zorenDesktop.openExternal(qrModal.checkoutUrl!);
-                } else {
-                  window.open(qrModal.checkoutUrl, '_blank', 'noopener,noreferrer');
-                }
-              }}
-            >
-              Mở trang thanh toán trên trình duyệt
-            </Button>
-          )}
-        </div>
+        )}
       </Modal>
     </div>
   );
