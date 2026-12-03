@@ -67,7 +67,7 @@ const FALLBACK_PACKAGES: PricingPackage[] = [
 
 export const BillingPage: React.FC = () => {
   const { message } = AntdApp.useApp();
-  const { user, refreshProfile } = useAuthStore();
+  const { user, refreshProfile, updateRemainingMinutes } = useAuthStore();
 
   const [packages, setPackages] = useState<PricingPackage[]>(FALLBACK_PACKAGES);
   const [loadingOrder, setLoadingOrder] = useState(false);
@@ -122,11 +122,15 @@ export const BillingPage: React.FC = () => {
         );
         const st = res.data?.data;
         const isPaid =
+          Boolean(st?.isPaid) ||
           Boolean(st?.settled) ||
           st?.status === 'PAID' ||
           st?.status === 'DA_THANH_TOAN';
         if (!cancelled && isPaid) {
           setQrModal((prev) => ({ ...prev, paid: true }));
+          if (typeof st?.newRemainingMinutes === 'number') {
+            await updateRemainingMinutes(st.newRemainingMinutes).catch(() => {});
+          }
           await refreshProfile().catch(() => {});
           message.success('Thanh toán thành công! Số dư phút đã được cộng tự động.');
         }
@@ -140,7 +144,7 @@ export const BillingPage: React.FC = () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [qrModal.open, qrModal.paid, qrModal.orderCode, qrModal.checkoutToken, refreshProfile, message]);
+  }, [qrModal.open, qrModal.paid, qrModal.orderCode, qrModal.checkoutToken, refreshProfile, updateRemainingMinutes, message]);
 
   const handleBuyPackage = async (pkg: PricingPackage) => {
     setLoadingOrder(true);
@@ -267,11 +271,20 @@ export const BillingPage: React.FC = () => {
         open={qrModal.open}
         title={`Thanh toán ${qrModal.packageName || ''}`}
         footer={[
-          <Button key="close" onClick={() => setQrModal({ open: false })}>
+          <Button
+            key="close"
+            onClick={() => {
+              setQrModal({ open: false });
+              refreshProfile().catch(() => {});
+            }}
+          >
             Đóng
           </Button>,
         ]}
-        onCancel={() => setQrModal({ open: false })}
+        onCancel={() => {
+          setQrModal({ open: false });
+          refreshProfile().catch(() => {});
+        }}
         centered
       >
         {qrModal.paid ? (

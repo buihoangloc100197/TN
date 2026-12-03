@@ -143,7 +143,7 @@ export const AuthGate: React.FC = () => {
     setErrorMsg(null);
     setLoading(true);
     try {
-      const res = await apiClient.post('/auth/reset-password', {
+      const res = await apiClient.post('/auth/reset-password-otp', {
         email: forgotEmail,
         otpCode: values.otpCode.trim(),
         newPassword: values.newPassword,

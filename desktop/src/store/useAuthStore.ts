@@ -14,6 +14,7 @@ interface AuthState {
   hydrate: () => Promise<void>;
   setSession: (token: string, user: ZorenUserProfile) => Promise<void>;
   refreshProfile: () => Promise<void>;
+  updateRemainingMinutes: (minutes: number) => Promise<void>;
   clearSession: () => Promise<void>;
   setDefaultExportDir: (dir: string) => void;
   addLocalProject: (project: LocalExportProject) => void;
@@ -92,11 +93,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   refreshProfile: async () => {
     const { token } = get();
     if (!token) return;
-    const res = await apiClient.get('/users/me');
+    const res = await apiClient.get('/auth/me');
     const latestUser = res.data?.data as ZorenUserProfile | undefined;
     if (latestUser) {
       await get().setSession(token, latestUser);
     }
+  },
+
+  updateRemainingMinutes: async (minutes: number) => {
+    const { token, user } = get();
+    if (!token || !user || !Number.isFinite(minutes)) return;
+    await get().setSession(token, {
+      ...user,
+      so_phut_con_lai: minutes,
+    });
   },
 
   clearSession: async () => {

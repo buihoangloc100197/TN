@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Avatar,
   Button,
@@ -32,9 +32,22 @@ const { Sider, Header, Content } = Layout;
 const { Text } = Typography;
 
 export const StudioShell: React.FC = () => {
-  const { user, clearSession } = useAuthStore();
+  const { user, clearSession, refreshProfile } = useAuthStore();
   const [collapsed, setCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
+
+  // Tự động đồng bộ số dư phút mới nhất khi chuyển tab hoặc quay lại cửa sổ ứng dụng
+  useEffect(() => {
+    refreshProfile().catch(() => {});
+  }, [activeTab, refreshProfile]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      refreshProfile().catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshProfile]);
 
   const displayName = user?.ho_ten?.trim() || user?.ten_dang_nhap || 'Người dùng';
 

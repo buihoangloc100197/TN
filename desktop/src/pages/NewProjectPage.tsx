@@ -177,13 +177,17 @@ export const NewProjectPage: React.FC<{
       // 3. Gửi âm thanh nén lên Backend AI Gateway (Nhận diện giọng nói + Dịch đa ngôn ngữ)
       setStageIndex(1);
       setProgress(48);
-      const aiRes = await apiClient.post('/desktop/ai/process-audio', {
-        jobToken,
-        audioBase64,
-        fileName: selectedFile.name,
-        sourceLang,
-        targetLang,
-      });
+      const aiRes = await apiClient.post(
+        '/desktop/ai/process-audio',
+        {
+          jobToken,
+          audioBase64,
+          fileName: selectedFile.name,
+          sourceLang,
+          targetLang,
+        },
+        { timeout: 180000 }
+      );
       const aiData = aiRes.data?.data;
       if (!aiRes.data?.success || !aiData) {
         throw new Error(aiRes.data?.message || 'Dịch lời thoại AI chưa thành công.');

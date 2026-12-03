@@ -29,7 +29,7 @@ export const AccountPage: React.FC = () => {
   }) => {
     setChangingPass(true);
     try {
-      const res = await apiClient.post('/auth/change-password', {
+      const res = await apiClient.put('/auth/change-password', {
         currentPassword: values.currentPassword,
         newPassword: values.newPassword,
       });
@@ -49,11 +49,6 @@ export const AccountPage: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    try {
-      await apiClient.post('/auth/logout');
-    } catch {
-      // ignore network errors on logout
-    }
     await clearSession();
     message.info('Đã đăng xuất khỏi ZOREN Studio.');
   };
