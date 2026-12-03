@@ -14,6 +14,7 @@ import {
 } from 'antd';
 import {
   CheckCircleOutlined,
+  CopyOutlined,
   LoadingOutlined,
   QrcodeOutlined,
   ReloadOutlined,
@@ -82,7 +83,17 @@ export const BillingPage: React.FC = () => {
     bankName?: string;
     accountName?: string;
     accountNumber?: string;
+    description?: string;
   }>({ open: false });
+
+  const handleCopyText = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      message.success(`Đã sao chép ${label}`);
+    } catch {
+      message.warning('Không thể sao chép vào bộ nhớ tạm.');
+    }
+  };
 
   useEffect(() => {
     apiClient
@@ -151,6 +162,7 @@ export const BillingPage: React.FC = () => {
           bankName: data.bankName,
           accountName: data.accountName,
           accountNumber: data.accountNumber,
+          description: data.description || `ZOREN ${data.orderCode || ''}`.trim(),
         });
       } else {
         message.error(res.data?.message || 'Không thể khởi tạo đơn thanh toán.');
@@ -269,32 +281,104 @@ export const BillingPage: React.FC = () => {
             subTitle={`Hệ thống đã tự động xác nhận từ ngân hàng và cộng +${qrModal.quotaMinutes || 0} phút vào tài khoản của bạn.`}
           />
         ) : (
-          <div className="text-center space-y-4 py-2">
+          <div className="space-y-4 py-1">
             {qrModal.qrUrl && (
-              <img
-                src={qrModal.qrUrl}
-                alt="Mã VietQR thanh toán"
-                className="w-60 h-60 mx-auto rounded-xl bg-white p-2"
-              />
+              <div className="text-center">
+                <img
+                  src={qrModal.qrUrl}
+                  alt="Mã VietQR thanh toán"
+                  className="w-56 h-56 mx-auto rounded-2xl bg-white p-2 shadow-lg"
+                />
+              </div>
             )}
-            <div>
-              <Text strong className="block text-base">
-                Số tiền: {(qrModal.amount || 0).toLocaleString('vi-VN')}₫
-              </Text>
+
+            {/* Bảng thông tin chuyển khoản kèm nút sao chép nhanh */}
+            <div className="rounded-2xl bg-[#0c111f] border border-slate-800 divide-y divide-slate-800/80 text-xs">
               {qrModal.bankName && (
-                <Text className="block text-xs text-slate-300 mt-1">
-                  {qrModal.bankName} • {qrModal.accountName} ({qrModal.accountNumber})
-                </Text>
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                  <span className="text-slate-400">Ngân hàng</span>
+                  <span className="font-semibold text-white text-right">{qrModal.bankName}</span>
+                </div>
+              )}
+              {qrModal.accountName && (
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                  <span className="text-slate-400">Chủ tài khoản</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-white">{qrModal.accountName}</span>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => handleCopyText('chủ tài khoản', qrModal.accountName!)}
+                    />
+                  </div>
+                </div>
+              )}
+              {qrModal.accountNumber && (
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                  <span className="text-slate-400">Số tài khoản</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-cyan-300">{qrModal.accountNumber}</span>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => handleCopyText('số tài khoản', qrModal.accountNumber!)}
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <span className="text-slate-400">Số tiền</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-emerald-400 text-sm">
+                    {(qrModal.amount || 0).toLocaleString('vi-VN')}₫
+                  </span>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={() => handleCopyText('số tiền', String(qrModal.amount || 0))}
+                  />
+                </div>
+              </div>
+              {qrModal.description && (
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                  <span className="text-slate-400">Nội dung CK</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-semibold text-amber-300">
+                      {qrModal.description}
+                    </span>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => handleCopyText('nội dung chuyển khoản', qrModal.description!)}
+                    />
+                  </div>
+                </div>
               )}
               {qrModal.orderCode && (
-                <Text type="secondary" className="text-xs block mt-0.5">
-                  Mã đơn hàng: #{qrModal.orderCode}
-                </Text>
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                  <span className="text-slate-400">Mã đơn hàng</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-slate-300">#{qrModal.orderCode}</span>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => handleCopyText('mã đơn hàng', String(qrModal.orderCode))}
+                    />
+                  </div>
+                </div>
               )}
             </div>
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-300">
-              <LoadingOutlined spin />
-              <span>Đang chờ thanh toán — hệ thống tự động xác nhận ngay khi bạn quét mã</span>
+
+            <div className="text-center">
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-300">
+                <LoadingOutlined spin />
+                <span>Hệ thống tự động xác nhận ngay khi bạn thanh toán xong</span>
+              </div>
             </div>
           </div>
         )}
