@@ -1,6 +1,6 @@
 {
   "name": "zoren-studio-desktop",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "private": true,
   "description": "ZOREN Studio Desktop — Ứng dụng Chuyển ngữ & Lồng tiếng Video AI",
   "author": "ZOREN Studio",
@@ -11,7 +11,7 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:renderer && npm run build:electron",
     "start": "npm run build && electron .",
-    "dist:win": "npm run build && electron-builder --win nsis"
+    "dist:win": "npm run build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.2",
