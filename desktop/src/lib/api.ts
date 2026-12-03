@@ -1,7 +1,10 @@
 import axios, { InternalAxiosRequestConfig } from 'axios';
 
+const rawEnvApi = (import.meta.env.VITE_API_URL || '').trim();
 export const API_BASE_URL =
-  import.meta.env.VITE_API_URL || 'https://api-zoren.lhutech.click/api/v1';
+  rawEnvApi && !(import.meta.env.PROD && rawEnvApi.includes('localhost'))
+    ? rawEnvApi
+    : 'https://api-zoren.lhutech.click/api/v1';
 
 let activeToken: string | null = null;
 let onUnauthorizedCallback: ((reason: string) => void) | null = null;

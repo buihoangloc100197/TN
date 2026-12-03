@@ -37,7 +37,7 @@ jobs:
 
       - name: Build & Package Windows Installer (.exe)
         env:
-          VITE_API_URL: ${{ secrets.VITE_API_URL || inputs.api_url || 'https://api-zoren.lhutech.click/api/v1' }}
+          VITE_API_URL: 'https://api-zoren.lhutech.click/api/v1'
         run: npm run dist:win
 
       - name: Generate SHA-256 Checksum
