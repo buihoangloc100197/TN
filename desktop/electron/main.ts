@@ -7,7 +7,7 @@ import {
   shell,
 } from 'electron';
 import { autoUpdater } from 'electron-updater';
-import { execFile } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -53,6 +53,140 @@ function sanitizeFileName(raw: string): string {
 
 const APP_PROTOCOL = 'zoren';
 let mainWindow: BrowserWindow | null = null;
+let activeFfmpegProcess: ChildProcess | null = null;
+
+interface FfmpegProgressEvent {
+  phase: 'extract-audio' | 'render-video';
+  percent: number;
+  currentTimeSec: number;
+  totalDurationSec: number;
+  frame?: number;
+  fps?: number;
+  speed?: string;
+  sizeText?: string;
+  message: string;
+}
+
+function sendProcessProgress(payload: FfmpegProgressEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('zoren:process-progress', payload);
+  }
+}
+
+function parseFfmpegTimeToSec(raw: string): number {
+  const parts = raw.trim().split(':');
+  if (parts.length !== 3) return 0;
+  const h = parseFloat(parts[0]) || 0;
+  const m = parseFloat(parts[1]) || 0;
+  const s = parseFloat(parts[2]) || 0;
+  return h * 3600 + m * 60 + s;
+}
+
+function formatSecClock(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function runFfmpegWithProgress(
+  ffmpegBin: string,
+  args: string[],
+  phase: 'extract-audio' | 'render-video',
+  totalDurationSec: number
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegBin, args, { windowsHide: true });
+    activeFfmpegProcess = child;
+
+    const recentStderr: string[] = [];
+    let lastEmitAt = 0;
+    const safeTotal = Math.max(1, totalDurationSec || 1);
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      const lines = text.split(/[\r\n]+/).filter(Boolean);
+      for (const line of lines) {
+        recentStderr.push(line);
+        if (recentStderr.length > 30) recentStderr.shift();
+
+        const timeMatch = line.match(/time=(\d{2}:\d{2}:\d{2}(?:\.\d+)?)/);
+        if (timeMatch) {
+          const now = Date.now();
+          if (now - lastEmitAt < 400) continue;
+          lastEmitAt = now;
+
+          const currentTimeSec = parseFfmpegTimeToSec(timeMatch[1]);
+          const percent = Math.min(99, Math.max(1, Math.round((currentTimeSec / safeTotal) * 100)));
+          const frameMatch = line.match(/frame=\s*(\d+)/);
+          const fpsMatch = line.match(/fps=\s*([\d.]+)/);
+          const speedMatch = line.match(/speed=\s*([\d.]+x)/);
+          const sizeMatch = line.match(/size=\s*(\S+)/);
+
+          const frame = frameMatch ? Number(frameMatch[1]) : undefined;
+          const fps = fpsMatch ? Number(fpsMatch[1]) : undefined;
+          const speed = speedMatch ? speedMatch[1] : undefined;
+          const sizeText = sizeMatch ? sizeMatch[1] : undefined;
+
+          const phaseLabel =
+            phase === 'extract-audio'
+              ? `Đang tách âm thanh: ${formatSecClock(currentTimeSec)} / ${formatSecClock(safeTotal)}`
+              : `Đang mã hóa video: ${formatSecClock(currentTimeSec)} / ${formatSecClock(safeTotal)}`;
+
+          const extras = [
+            frame !== undefined ? `Frame ${frame}` : '',
+            fps !== undefined && fps > 0 ? `${fps} fps` : '',
+            speed ? `Tốc độ ${speed}` : '',
+            sizeText ? `Đã ghi ${sizeText}` : '',
+          ]
+            .filter(Boolean)
+            .join(' • ');
+
+          sendProcessProgress({
+            phase,
+            percent,
+            currentTimeSec,
+            totalDurationSec: safeTotal,
+            frame,
+            fps,
+            speed,
+            sizeText,
+            message: extras ? `${phaseLabel} (${extras})` : phaseLabel,
+          });
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      if (activeFfmpegProcess === child) activeFfmpegProcess = null;
+      reject(err);
+    });
+
+    child.on('close', (code, signal) => {
+      if (activeFfmpegProcess === child) activeFfmpegProcess = null;
+      if (signal === 'SIGKILL' || signal === 'SIGTERM') {
+        reject(new Error('Người dùng đã hủy tiến trình xử lý video.'));
+        return;
+      }
+      if (code === 0) {
+        sendProcessProgress({
+          phase,
+          percent: 100,
+          currentTimeSec: safeTotal,
+          totalDurationSec: safeTotal,
+          message:
+            phase === 'extract-audio'
+              ? 'Đã tách & nén âm thanh hoàn tất (100%)'
+              : 'Đã mã hóa & xuất tệp video MP4 hoàn tất (100%)',
+        });
+        resolve();
+      } else {
+        const tail = recentStderr.slice(-4).join(' | ');
+        reject(new Error(`FFmpeg dừng với mã lỗi ${code}. ${tail}`.trim()));
+      }
+    });
+  });
+}
 
 function getSessionFilePath(): string {
   return path.join(app.getPath('userData'), 'zoren-session.bin');
@@ -352,37 +486,58 @@ ipcMain.handle('zoren:probe-video', async (_event, videoPath: string) => {
   return { durationSec };
 });
 
-ipcMain.handle('zoren:extract-audio', async (_event, videoPath: string) => {
-  const ffmpegBin = getFfmpegPath();
-  const tempAudioPath = path.join(
-    os.tmpdir(),
-    `zoren_audio_${Date.now()}_${Math.random().toString(16).slice(2)}.mp3`
-  );
-  try {
-    await execFileAsync(ffmpegBin, [
-      '-y',
-      '-i',
-      videoPath,
-      '-vn',
-      '-ac',
-      '1',
-      '-ar',
-      '16000',
-      '-b:a',
-      '64k',
-      tempAudioPath,
-    ]);
-    const buf = fs.readFileSync(tempAudioPath);
-    return {
-      audioBase64: buf.toString('base64'),
-      sizeBytes: buf.length,
-    };
-  } finally {
-    if (fs.existsSync(tempAudioPath)) {
-      fs.unlinkSync(tempAudioPath);
+ipcMain.handle('zoren:cancel-processing', () => {
+  if (activeFfmpegProcess && !activeFfmpegProcess.killed) {
+    try {
+      activeFfmpegProcess.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    activeFfmpegProcess = null;
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle(
+  'zoren:extract-audio',
+  async (_event, videoPath: string, durationSec?: number) => {
+    const ffmpegBin = getFfmpegPath();
+    const tempAudioPath = path.join(
+      os.tmpdir(),
+      `zoren_audio_${Date.now()}_${Math.random().toString(16).slice(2)}.mp3`
+    );
+    try {
+      await runFfmpegWithProgress(
+        ffmpegBin,
+        [
+          '-y',
+          '-i',
+          videoPath,
+          '-vn',
+          '-ac',
+          '1',
+          '-ar',
+          '16000',
+          '-b:a',
+          '64k',
+          tempAudioPath,
+        ],
+        'extract-audio',
+        Math.max(1, Number(durationSec || 60))
+      );
+      const buf = fs.readFileSync(tempAudioPath);
+      return {
+        audioBase64: buf.toString('base64'),
+        sizeBytes: buf.length,
+      };
+    } finally {
+      if (fs.existsSync(tempAudioPath)) {
+        fs.unlinkSync(tempAudioPath);
+      }
     }
   }
-});
+);
 
 ipcMain.handle(
   'zoren:render-video',
@@ -393,6 +548,7 @@ ipcMain.handle(
       exportDir: string;
       projectTitle: string;
       burnSubtitles: boolean;
+      durationSec?: number;
       segments: Array<{
         id: number;
         start: number;
@@ -419,41 +575,46 @@ ipcMain.handle(
       .join('\r\n');
     fs.writeFileSync(srtPath, srtContent, 'utf-8');
 
+    const totalSec = Math.max(1, Number(args.durationSec || 60));
+
     if (args.burnSubtitles && args.segments && args.segments.length > 0) {
       // Escape Windows path for FFmpeg subtitles filter
       const escapedSrt = srtPath
         .replace(/\\/g, '/')
         .replace(/:/g, '\\:')
         .replace(/'/g, "\\'");
-      await execFileAsync(ffmpegBin, [
-        '-y',
-        '-i',
-        args.videoPath,
-        '-vf',
-        `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,MarginV=24'`,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '22',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '128k',
-        '-movflags',
-        '+faststart',
-        outputVideoPath,
-      ]);
+      await runFfmpegWithProgress(
+        ffmpegBin,
+        [
+          '-y',
+          '-i',
+          args.videoPath,
+          '-vf',
+          `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,MarginV=24'`,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-movflags',
+          '+faststart',
+          outputVideoPath,
+        ],
+        'render-video',
+        totalSec
+      );
     } else {
-      await execFileAsync(ffmpegBin, [
-        '-y',
-        '-i',
-        args.videoPath,
-        '-c',
-        'copy',
-        outputVideoPath,
-      ]);
+      await runFfmpegWithProgress(
+        ffmpegBin,
+        ['-y', '-i', args.videoPath, '-c', 'copy', outputVideoPath],
+        'render-video',
+        totalSec
+      );
     }
 
     return {

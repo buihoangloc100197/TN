@@ -45,15 +45,17 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     ipcRenderer.invoke('zoren:probe-video', videoPath),
 
   extractAudioForAi: (
-    videoPath: string
+    videoPath: string,
+    durationSec?: number
   ): Promise<{ audioBase64: string; sizeBytes: number }> =>
-    ipcRenderer.invoke('zoren:extract-audio', videoPath),
+    ipcRenderer.invoke('zoren:extract-audio', videoPath, durationSec),
 
   renderFinalVideo: (args: {
     videoPath: string;
     exportDir: string;
     projectTitle: string;
     burnSubtitles: boolean;
+    durationSec?: number;
     segments: Array<{
       id: number;
       start: number;
@@ -62,6 +64,28 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     }>;
   }): Promise<{ outputVideoPath: string; srtPath: string }> =>
     ipcRenderer.invoke('zoren:render-video', args),
+
+  cancelProcessing: (): Promise<boolean> =>
+    ipcRenderer.invoke('zoren:cancel-processing'),
+
+  onProcessProgress: (
+    callback: (payload: {
+      phase: 'extract-audio' | 'render-video';
+      percent: number;
+      currentTimeSec: number;
+      totalDurationSec: number;
+      frame?: number;
+      fps?: number;
+      speed?: string;
+      sizeText?: string;
+      message: string;
+    }) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: any) =>
+      callback(payload);
+    ipcRenderer.on('zoren:process-progress', handler);
+    return () => ipcRenderer.removeListener('zoren:process-progress', handler);
+  },
 
   checkForUpdates: (): Promise<{ status: string; message?: string }> =>
     ipcRenderer.invoke('zoren:check-updates'),

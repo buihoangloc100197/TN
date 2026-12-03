@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App as AntdApp,
@@ -23,15 +23,23 @@ import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
   CheckCircleOutlined,
+  ClockCircleOutlined,
+  CloseCircleOutlined,
   CloudUploadOutlined,
+  CodeOutlined,
   FolderOpenOutlined,
+  LoadingOutlined,
   PlayCircleOutlined,
   SoundOutlined,
+  StopOutlined,
   WalletOutlined,
 } from '@ant-design/icons';
 import { apiClient } from '@/lib/api';
 import { useAuthStore } from '@/store/useAuthStore';
-import type { SelectedVideoFile } from '@/types/electron';
+import type {
+  ProcessProgressPayload,
+  SelectedVideoFile,
+} from '@/types/electron';
 
 const { Title, Text } = Typography;
 
@@ -47,12 +55,58 @@ const LANG_OPTIONS = [
 const TARGET_LANG_OPTIONS = LANG_OPTIONS.filter((o) => o.value !== 'auto');
 
 const PIPELINE_STAGES = [
-  'Trích xuất & chuẩn hóa âm thanh từ video gốc',
+  'Khởi tạo & Trích xuất âm thanh từ video gốc',
   'Nhận diện lời thoại & khớp mốc thời gian',
   'Dịch thuật ngữ cảnh đa ngôn ngữ bằng AI',
-  'Tổng hợp giọng lồng tiếng & giữ nhạc nền gốc',
-  'Ghép phụ đề & xuất video thành phẩm vào máy tính',
+  'Tạo phụ đề & Xuất video thành phẩm trên máy',
+  'Quyết toán số dư & Lưu dự án',
 ];
+
+type SubStepStatus = 'pending' | 'running' | 'done' | 'error';
+
+interface SubStepItem {
+  id: string;
+  stageIndex: number;
+  label: string;
+  status: SubStepStatus;
+  detail?: string;
+  percent?: number;
+}
+
+interface ActivityLogItem {
+  id: string;
+  time: string;
+  level: 'info' | 'success' | 'error';
+  text: string;
+}
+
+function createInitialSubSteps(): SubStepItem[] {
+  return [
+    { id: '1.1', stageIndex: 0, label: 'Kiểm tra số dư & cấp mã phiên xử lý từ máy chủ', status: 'pending' },
+    { id: '1.2', stageIndex: 0, label: 'Tách luồng âm thanh 16kHz Mono bằng FFmpeg cục bộ', status: 'pending' },
+    { id: '1.3', stageIndex: 0, label: 'Đóng gói dữ liệu âm thanh nén', status: 'pending' },
+    { id: '2.1', stageIndex: 1, label: 'Gửi gói âm thanh lên ZOREN AI Gateway', status: 'pending' },
+    { id: '2.2', stageIndex: 1, label: 'Nhận diện lời thoại & bóc tách mốc thời gian (Whisper ASR)', status: 'pending' },
+    { id: '3.1', stageIndex: 2, label: 'Dịch lời thoại tự nhiên theo ngữ cảnh sang ngôn ngữ đích', status: 'pending' },
+    { id: '3.2', stageIndex: 2, label: 'Đồng bộ mốc thời gian & trả về danh sách câu phụ đề', status: 'pending' },
+    { id: '4.1', stageIndex: 3, label: 'Ghi tệp phụ đề chuẩn .SRT vào thư mục đích', status: 'pending' },
+    { id: '4.2', stageIndex: 3, label: 'Ghép phụ đề & mã hóa video MP4 (H.264) bằng FFmpeg', status: 'pending' },
+    { id: '5.1', stageIndex: 4, label: 'Quyết toán số dư phút chính thức trên máy chủ', status: 'pending' },
+    { id: '5.2', stageIndex: 4, label: 'Đồng bộ số dư mới & lưu dự án vào thư viện máy', status: 'pending' },
+  ];
+}
+
+function formatDurationClock(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function nowTimeString(): string {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8);
+}
 
 export const NewProjectPage: React.FC<{
   onNavigate: (tab: string) => void;
@@ -78,12 +132,96 @@ export const NewProjectPage: React.FC<{
   const [hideOriginalSub, setHideOriginalSub] = useState(true);
   const [exportDir, setExportDir] = useState(defaultExportDir);
 
-  // Tiến trình bước 3
+  // Tiến trình bước 3 (theo dõi trực tiếp từng bước nhỏ + telemetry FFmpeg)
   const [progress, setProgress] = useState(0);
   const [stageIndex, setStageIndex] = useState(0);
   const [running, setRunning] = useState(false);
   const [processError, setProcessError] = useState<string | null>(null);
   const [outputFilePath, setOutputFilePath] = useState<string>('');
+  const [subSteps, setSubSteps] = useState<SubStepItem[]>(createInitialSubSteps);
+  const [liveTelemetry, setLiveTelemetry] = useState<ProcessProgressPayload | null>(null);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number>(Date.now());
+  const [currentActionText, setCurrentActionText] = useState('');
+  const lastLogEmitRef = useRef<number>(0);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const pushLog = useCallback((text: string, level: 'info' | 'success' | 'error' = 'info') => {
+    setLastHeartbeatAt(Date.now());
+    setActivityLogs((prev) => [
+      ...prev.slice(-80),
+      {
+        id: `${Date.now()}_${Math.random().toString(16).slice(2)}`,
+        time: nowTimeString(),
+        level,
+        text,
+      },
+    ]);
+  }, []);
+
+  const updateSubStep = useCallback(
+    (id: string, patch: Partial<SubStepItem>) => {
+      setLastHeartbeatAt(Date.now());
+      setSubSteps((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      );
+    },
+    []
+  );
+
+  // Tự cuộn khung nhật ký xuống dòng mới nhất
+  useEffect(() => {
+    if (logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [activityLogs]);
+
+  // Đồng hồ đếm thời gian thực khi đang chạy
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
+
+  // Lắng nghe tiến độ FFmpeg trực tiếp từ Electron Main Process
+  useEffect(() => {
+    if (!window.zorenDesktop?.onProcessProgress) return;
+    const unsub = window.zorenDesktop.onProcessProgress((payload) => {
+      setLiveTelemetry(payload);
+      setLastHeartbeatAt(Date.now());
+      setCurrentActionText(payload.message);
+
+      if (payload.phase === 'extract-audio') {
+        // Chiếm dải 8% -> 28% trên thanh tổng
+        const overall = Math.min(28, Math.round(8 + (payload.percent / 100) * 20));
+        setProgress(overall);
+        updateSubStep('1.2', {
+          status: payload.percent >= 100 ? 'done' : 'running',
+          percent: payload.percent,
+          detail: payload.message,
+        });
+      } else if (payload.phase === 'render-video') {
+        // Chiếm dải 62% -> 94% trên thanh tổng
+        const overall = Math.min(94, Math.round(62 + (payload.percent / 100) * 32));
+        setProgress(overall);
+        updateSubStep('4.2', {
+          status: payload.percent >= 100 ? 'done' : 'running',
+          percent: payload.percent,
+          detail: payload.message,
+        });
+      }
+
+      const now = Date.now();
+      if (payload.percent >= 100 || now - lastLogEmitRef.current >= 2500) {
+        lastLogEmitRef.current = now;
+        pushLog(payload.message, payload.percent >= 100 ? 'success' : 'info');
+      }
+    });
+    return unsub;
+  }, [pushLog, updateSubStep]);
 
   const remainingMinutes = user?.so_phut_con_lai ?? 0;
   const hasEnoughMinutes = remainingMinutes >= estimatedMinutes;
@@ -149,13 +287,22 @@ export const NewProjectPage: React.FC<{
     }
 
     setProcessError(null);
+    setSubSteps(createInitialSubSteps());
+    setActivityLogs([]);
+    setLiveTelemetry(null);
+    setElapsedSec(0);
+    setLastHeartbeatAt(Date.now());
     setStep(2);
     setRunning(true);
     setStageIndex(0);
-    setProgress(10);
+    setProgress(3);
 
     try {
-      // 1. Xin tạm giữ số dư phút từ Backend Server
+      // ===== BƯỚC 1: KHỞI TẠO & TRÍCH XUẤT ÂM THANH =====
+      setCurrentActionText('Đang kiểm tra số dư phút & khởi tạo phiên xử lý trên máy chủ...');
+      updateSubStep('1.1', { status: 'running', detail: 'Đang kết nối máy chủ ZOREN...' });
+      pushLog(`Bắt đầu dự án "${projectTitle || selectedFile.name}" (${formatDurationClock(durationSec)} • dự kiến ${estimatedMinutes} phút).`);
+
       const reserveRes = await apiClient.post('/desktop/jobs/reserve', {
         durationSeconds: durationSec,
         title: projectTitle || selectedFile.name,
@@ -166,54 +313,186 @@ export const NewProjectPage: React.FC<{
       if (!jobToken) {
         throw new Error('Không nhận được mã phiên xử lý từ máy chủ.');
       }
+      updateSubStep('1.1', {
+        status: 'done',
+        detail: `Đã tạm giữ ${estimatedMinutes} phút (chỉ trừ khi xuất xong)`,
+      });
+      pushLog(`Đã xác thực số dư & cấp phiên xử lý (${estimatedMinutes} phút).`, 'success');
+      setProgress(8);
 
-      // 2. Trích xuất âm thanh nén nhẹ ngay trên máy bằng FFmpeg
-      setStageIndex(0);
-      setProgress(25);
-      const { audioBase64 } = await window.zorenDesktop.extractAudioForAi(
-        selectedFile.path
+      // 1.2 Trích xuất âm thanh nén bằng FFmpeg cục bộ (stream % realtime)
+      setCurrentActionText('Đang tách âm thanh 16kHz Mono bằng FFmpeg cục bộ...');
+      updateSubStep('1.2', { status: 'running', percent: 1, detail: 'Đang khởi chạy FFmpeg...' });
+      pushLog('Bắt đầu tách âm thanh nén từ video gốc bằng FFmpeg...');
+      const { audioBase64, sizeBytes } = await window.zorenDesktop.extractAudioForAi(
+        selectedFile.path,
+        durationSec
       );
+      updateSubStep('1.2', {
+        status: 'done',
+        percent: 100,
+        detail: 'Đã tách âm thanh hoàn tất',
+      });
 
-      // 3. Gửi âm thanh nén lên Backend AI Gateway (Nhận diện giọng nói + Dịch đa ngôn ngữ)
+      const audioSizeKb = Math.max(1, Math.round(sizeBytes / 1024));
+      const audioSizeLabel =
+        audioSizeKb >= 1024
+          ? `${(audioSizeKb / 1024).toFixed(2)} MB`
+          : `${audioSizeKb} KB`;
+      updateSubStep('1.3', {
+        status: 'done',
+        detail: `Dung lượng gói âm thanh: ${audioSizeLabel}`,
+      });
+      pushLog(`Đã đóng gói âm thanh nén (${audioSizeLabel}).`, 'success');
+      setProgress(30);
+
+      // ===== BƯỚC 2 & 3: NHẬN DIỆN GIỌNG NÓI + DỊCH NGỮ CẢNH AI =====
       setStageIndex(1);
-      setProgress(48);
-      const aiRes = await apiClient.post(
-        '/desktop/ai/process-audio',
-        {
-          jobToken,
-          audioBase64,
-          fileName: selectedFile.name,
-          sourceLang,
-          targetLang,
-        },
-        { timeout: 180000 }
-      );
+      setLiveTelemetry(null);
+      setCurrentActionText(`Đang tải gói âm thanh (${audioSizeLabel}) lên ZOREN AI Gateway...`);
+      updateSubStep('2.1', {
+        status: 'running',
+        detail: `Đang tải lên ${audioSizeLabel}...`,
+      });
+      pushLog(`Đang gửi âm thanh (${audioSizeLabel}) lên AI để nhận diện giọng nói & dịch sang ${targetLang.toUpperCase()}...`);
+
+      // Cập nhật trực quan bước 2.2 & 3.1 trong lúc chờ AI Gateway trả về
+      const aiProgressHint = window.setTimeout(() => {
+        updateSubStep('2.1', { status: 'done', detail: `Đã tải lên ${audioSizeLabel}` });
+        updateSubStep('2.2', {
+          status: 'running',
+          detail: 'Whisper ASR đang nhận diện lời thoại & khớp mốc thời gian...',
+        });
+        setCurrentActionText('AI đang nhận diện lời thoại & tách câu theo mốc thời gian...');
+        setProgress(40);
+        pushLog('Whisper ASR đang bóc tách lời thoại theo từng giây...');
+      }, 1800);
+
+      const translateHint = window.setTimeout(() => {
+        setStageIndex(2);
+        updateSubStep('2.2', { status: 'done', detail: 'Đã nhận diện lời thoại xong' });
+        updateSubStep('3.1', {
+          status: 'running',
+          detail: `Đang dịch ngữ cảnh sang ${targetLang.toUpperCase()}...`,
+        });
+        setCurrentActionText(`AI đang dịch lời thoại tự nhiên sang ${targetLang.toUpperCase()}...`);
+        setProgress(52);
+        pushLog(`Đang dịch lời thoại ngữ cảnh sang ngôn ngữ đích (${targetLang.toUpperCase()})...`);
+      }, 6500);
+
+      let aiRes: any;
+      try {
+        aiRes = await apiClient.post(
+          '/desktop/ai/process-audio',
+          {
+            jobToken,
+            audioBase64,
+            fileName: selectedFile.name,
+            sourceLang,
+            targetLang,
+          },
+          { timeout: 180000 }
+        );
+      } finally {
+        window.clearTimeout(aiProgressHint);
+        window.clearTimeout(translateHint);
+      }
+
       const aiData = aiRes.data?.data;
       if (!aiRes.data?.success || !aiData) {
         throw new Error(aiRes.data?.message || 'Dịch lời thoại AI chưa thành công.');
       }
 
-      // 4. Chuẩn bị xuất video & phụ đề trực tiếp trên máy người dùng bằng FFmpeg
+      const segmentCount = Array.isArray(aiData.segments) ? aiData.segments.length : 0;
+      const detectedLang = String(aiData.detectedLang || sourceLang).toUpperCase();
+      updateSubStep('2.1', { status: 'done', detail: `Đã tải lên ${audioSizeLabel}` });
+      updateSubStep('2.2', {
+        status: 'done',
+        detail: `Nhận diện ngôn ngữ ${detectedLang} (${segmentCount} câu thoại)`,
+      });
+      setStageIndex(2);
+      updateSubStep('3.1', {
+        status: 'done',
+        detail: `Hoàn tất dịch thuật (${aiData.providerUsed || 'AI Gateway'})`,
+      });
+      updateSubStep('3.2', {
+        status: 'done',
+        detail: `Đã đồng bộ ${segmentCount} câu phụ đề khớp mốc thời gian`,
+      });
+      pushLog(
+        `AI hoàn tất nhận diện (${detectedLang}) & dịch ${segmentCount} câu phụ đề sang ${targetLang.toUpperCase()}.`,
+        'success'
+      );
+      setProgress(60);
+
+      // ===== BƯỚC 4: TẠO FILE .SRT & RENDER VIDEO MP4 BẰNG FFMPEG =====
       setStageIndex(3);
-      setProgress(75);
+      updateSubStep('4.1', {
+        status: 'running',
+        detail: `Đang tạo tệp phụ đề .SRT (${segmentCount} câu)...`,
+      });
+      setCurrentActionText('Đang ghi tệp phụ đề .SRT và khởi động FFmpeg mã hóa video MP4...');
+      pushLog(
+        burnSubtitles
+          ? `Đang ghi phụ đề .SRT và gắn phụ đề trực tiếp lên video MP4 bằng FFmpeg (H.264)...`
+          : `Đang ghi phụ đề .SRT và sao chép luồng video MP4...`
+      );
+      updateSubStep('4.1', {
+        status: 'done',
+        detail: `Đã xuất ${segmentCount} câu vào tệp .SRT`,
+      });
+      updateSubStep('4.2', {
+        status: 'running',
+        percent: 1,
+        detail: 'Đang khởi tạo bộ mã hóa video FFmpeg...',
+      });
+      setProgress(62);
+
       const rendered = await window.zorenDesktop.renderFinalVideo({
         videoPath: selectedFile.path,
         exportDir,
         projectTitle: projectTitle || selectedFile.name,
         burnSubtitles,
+        durationSec: aiData.actualDurationSec || durationSec,
         segments: aiData.segments || [],
       });
       setOutputFilePath(rendered.outputVideoPath);
-
-      // 5. Quyết toán trừ phút chính thức trên Backend Server & làm mới số dư
-      setStageIndex(4);
+      updateSubStep('4.2', {
+        status: 'done',
+        percent: 100,
+        detail: `Đã xuất xong: ${rendered.outputVideoPath}`,
+      });
+      pushLog(`Xuất video MP4 thành công: ${rendered.outputVideoPath}`, 'success');
       setProgress(95);
+
+      // ===== BƯỚC 5: QUYẾT TOÁN SỐ DƯ & LƯU DỰ ÁN =====
+      setStageIndex(4);
+      setLiveTelemetry(null);
+      setCurrentActionText('Đang quyết toán số dư phút & đồng bộ tài khoản...');
+      updateSubStep('5.1', {
+        status: 'running',
+        detail: `Đang quyết toán ${aiData.actualMinutes || estimatedMinutes} phút...`,
+      });
       await apiClient.post('/desktop/jobs/commit', {
         jobToken,
         actualMinutes: aiData.actualMinutes || estimatedMinutes,
         title: projectTitle || selectedFile.name,
       });
+      updateSubStep('5.1', {
+        status: 'done',
+        detail: `Đã quyết toán -${aiData.actualMinutes || estimatedMinutes} phút`,
+      });
+
+      updateSubStep('5.2', {
+        status: 'running',
+        detail: 'Đang cập nhật số dư mới nhất...',
+      });
       await refreshProfile().catch(() => {});
+      updateSubStep('5.2', {
+        status: 'done',
+        detail: 'Đã lưu vào Dự án của tôi',
+      });
+      pushLog('Hoàn tất toàn bộ quy trình! Thành phẩm đã sẵn sàng trên máy tính.', 'success');
 
       setProgress(100);
       setRunning(false);
@@ -239,8 +518,24 @@ export const NewProjectPage: React.FC<{
         err?.message ||
         'Quá trình xử lý gặp sự cố. Số dư phút của bạn không bị trừ.';
       setProcessError(errMsg);
+      setCurrentActionText(errMsg);
+      setSubSteps((prev) =>
+        prev.map((item) =>
+          item.status === 'running'
+            ? { ...item, status: 'error', detail: errMsg }
+            : item
+        )
+      );
+      pushLog(`Lỗi: ${errMsg}`, 'error');
       message.error(errMsg);
     }
+  };
+
+  const handleCancelProcessing = async () => {
+    if (window.zorenDesktop?.cancelProcessing) {
+      await window.zorenDesktop.cancelProcessing();
+    }
+    pushLog('Đang yêu cầu hủy tiến trình xử lý video...', 'error');
   };
 
   const handleOpenExportFolder = async () => {
@@ -515,72 +810,287 @@ export const NewProjectPage: React.FC<{
         </Row>
       )}
 
-      {/* BƯỚC 3: TIẾN TRÌNH XỬ LÝ REALTIME */}
-      {step === 2 && (
-        <Card className="zoren-card">
-          <div className="max-w-2xl mx-auto py-6 space-y-6">
-            <div className="text-center space-y-2">
-              <Title level={4} className="!text-white !mb-0">
-                Đang xử lý: {projectTitle}
-              </Title>
-              <Text type="secondary">
-                {PIPELINE_STAGES[stageIndex]}
-              </Text>
-            </div>
+      {/* BƯỚC 3: TIẾN TRÌNH XỬ LÝ REALTIME CHI TIẾT TỪNG BƯỚC NHỎ */}
+      {step === 2 && (() => {
+        const silentSec = running ? Math.max(0, Math.floor((Date.now() - lastHeartbeatAt) / 1000)) : 0;
+        const isSlowHeartbeat = running && silentSec >= 45;
+        return (
+          <Card className="zoren-card">
+            <div className="max-w-4xl mx-auto py-2 space-y-5">
+              {/* Header: Tên dự án + Đồng hồ thời gian thực + Trạng thái nhịp hoạt động + Nút Hủy */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <Title level={4} className="!text-white !mb-1 break-words">
+                    Đang xử lý: {projectTitle}
+                  </Title>
+                  <Text className="text-cyan-300 text-xs sm:text-sm block">
+                    {currentActionText || PIPELINE_STAGES[stageIndex]}
+                  </Text>
+                </div>
 
-            <Progress
-              percent={progress}
-              status={processError ? 'exception' : running ? 'active' : 'success'}
-              strokeColor={{ '0%': '#22d3ee', '100%': '#6366f1' }}
-              size={['100%', 14]}
-            />
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Tag icon={<ClockCircleOutlined />} color="blue" className="m-0 px-2.5 py-1 text-xs">
+                    Đã chạy: {formatDurationClock(elapsedSec)}
+                  </Tag>
+                  {running && (
+                    <Tag
+                      color={isSlowHeartbeat ? 'warning' : 'success'}
+                      className="m-0 px-2.5 py-1 text-xs"
+                    >
+                      {isSlowHeartbeat
+                        ? `Đang chờ phản hồi (${silentSec}s)...`
+                        : `Đang hoạt động (${silentSec}s trước)`}
+                    </Tag>
+                  )}
+                  {running && (
+                    <Button
+                      danger
+                      size="small"
+                      icon={<StopOutlined />}
+                      onClick={handleCancelProcessing}
+                    >
+                      Hủy xử lý
+                    </Button>
+                  )}
+                </div>
+              </div>
 
-            {processError && (
-              <Alert
-                type="error"
-                showIcon
-                message="Xử lý chưa hoàn tất"
-                description={processError}
-                action={
-                  <Button size="small" onClick={() => setStep(1)}>
-                    Quay lại cấu hình
-                  </Button>
-                }
-              />
-            )}
+              {/* Thanh tiến độ tổng */}
+              <div>
+                <Progress
+                  percent={progress}
+                  status={processError ? 'exception' : running ? 'active' : 'success'}
+                  strokeColor={{ '0%': '#22d3ee', '100%': '#6366f1' }}
+                  size={['100%', 14]}
+                />
+              </div>
 
-            <div className="space-y-2.5">
-              {PIPELINE_STAGES.map((label, idx) => {
-                const done = idx < stageIndex || progress === 100;
-                const active = idx === stageIndex && progress < 100;
-                return (
-                  <div
-                    key={label}
-                    className={`flex items-center justify-between px-4 py-3 rounded-xl border ${
-                      done
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                        : active
-                          ? 'bg-cyan-500/10 border-cyan-400/40 text-cyan-200'
-                          : 'bg-slate-900/60 border-slate-800 text-slate-500'
-                    }`}
-                  >
-                    <span className="text-sm font-medium">
-                      0{idx + 1}. {label}
+              {/* Thanh thông số FFmpeg trực tiếp (Frame / FPS / Tốc độ / Thời gian video) */}
+              {running && liveTelemetry && (
+                <div className="rounded-2xl bg-[#0c1324] border border-cyan-500/30 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-cyan-300 font-semibold">
+                      {liveTelemetry.phase === 'extract-audio'
+                        ? '⚡ FFmpeg đang tách âm thanh trực tiếp'
+                        : '🎬 FFmpeg đang mã hóa & ghép phụ đề trực tiếp'}
                     </span>
-                    {done ? (
-                      <CheckCircleOutlined className="text-emerald-400" />
-                    ) : active ? (
-                      <Tag color="processing">Đang chạy</Tag>
-                    ) : (
-                      <Tag>Chờ</Tag>
-                    )}
+                    <span className="font-mono text-slate-200">
+                      {formatDurationClock(liveTelemetry.currentTimeSec)} /{' '}
+                      {formatDurationClock(liveTelemetry.totalDurationSec)} ({liveTelemetry.percent}%)
+                    </span>
                   </div>
-                );
-              })}
+                  <Progress
+                    percent={liveTelemetry.percent}
+                    size="small"
+                    strokeColor="#34d399"
+                    showInfo={false}
+                  />
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="rounded-lg bg-slate-900/80 px-2.5 py-1.5 border border-slate-800">
+                      <div className="text-slate-400">Frame</div>
+                      <div className="font-mono font-semibold text-white">
+                        {liveTelemetry.frame !== undefined ? liveTelemetry.frame.toLocaleString('vi-VN') : '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900/80 px-2.5 py-1.5 border border-slate-800">
+                      <div className="text-slate-400">Tốc độ khung hình</div>
+                      <div className="font-mono font-semibold text-cyan-300">
+                        {liveTelemetry.fps !== undefined && liveTelemetry.fps > 0 ? `${liveTelemetry.fps} fps` : '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900/80 px-2.5 py-1.5 border border-slate-800">
+                      <div className="text-slate-400">Tốc độ xử lý</div>
+                      <div className="font-mono font-semibold text-emerald-400">
+                        {liveTelemetry.speed || '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900/80 px-2.5 py-1.5 border border-slate-800">
+                      <div className="text-slate-400">Dung lượng đã ghi</div>
+                      <div className="font-mono font-semibold text-amber-300">
+                        {liveTelemetry.sizeText || '—'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {processError && (
+                <Alert
+                  type="error"
+                  showIcon
+                  message="Xử lý chưa hoàn tất"
+                  description={processError}
+                  action={
+                    <Button size="small" onClick={() => setStep(1)}>
+                      Quay lại cấu hình
+                    </Button>
+                  }
+                />
+              )}
+
+              {/* Danh sách 5 bước lớn kèm toàn bộ bước nhỏ bên trong */}
+              <div className="space-y-3">
+                {PIPELINE_STAGES.map((label, idx) => {
+                  const stageSubs = subSteps.filter((s) => s.stageIndex === idx);
+                  const hasError = stageSubs.some((s) => s.status === 'error');
+                  const allDone =
+                    stageSubs.length > 0 && stageSubs.every((s) => s.status === 'done');
+                  const isRunning =
+                    !allDone &&
+                    !hasError &&
+                    (stageSubs.some((s) => s.status === 'running') ||
+                      (idx === stageIndex && running));
+
+                  return (
+                    <div
+                      key={label}
+                      className={`rounded-2xl border p-3.5 transition-all ${
+                        hasError
+                          ? 'bg-red-500/10 border-red-500/40'
+                          : allDone
+                            ? 'bg-emerald-500/[0.08] border-emerald-500/30'
+                            : isRunning
+                              ? 'bg-cyan-500/[0.08] border-cyan-400/45'
+                              : 'bg-slate-900/50 border-slate-800/90'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-sm font-semibold ${
+                            hasError
+                              ? 'text-red-300'
+                              : allDone
+                                ? 'text-emerald-300'
+                                : isRunning
+                                  ? 'text-cyan-200'
+                                  : 'text-slate-400'
+                          }`}
+                        >
+                          0{idx + 1}. {label}
+                        </span>
+                        {hasError ? (
+                          <Tag color="error" className="m-0">Lỗi</Tag>
+                        ) : allDone ? (
+                          <Tag color="success" icon={<CheckCircleOutlined />} className="m-0">
+                            Hoàn tất
+                          </Tag>
+                        ) : isRunning ? (
+                          <Tag color="processing" icon={<LoadingOutlined spin />} className="m-0">
+                            Đang chạy
+                          </Tag>
+                        ) : (
+                          <Tag className="m-0">Chờ</Tag>
+                        )}
+                      </div>
+
+                      {/* Các bước nhỏ (sub-steps) của từng bước lớn */}
+                      <div className="mt-2.5 pl-3 border-l border-slate-700/70 space-y-2">
+                        {stageSubs.map((sub) => (
+                          <div key={sub.id} className="space-y-1">
+                            <div className="flex items-start justify-between gap-2 text-xs">
+                              <div className="flex items-start gap-2 min-w-0">
+                                {sub.status === 'done' ? (
+                                  <CheckCircleOutlined className="text-emerald-400 mt-0.5 shrink-0" />
+                                ) : sub.status === 'running' ? (
+                                  <LoadingOutlined spin className="text-cyan-400 mt-0.5 shrink-0" />
+                                ) : sub.status === 'error' ? (
+                                  <CloseCircleOutlined className="text-red-400 mt-0.5 shrink-0" />
+                                ) : (
+                                  <span className="inline-block w-3 h-3 rounded-full border border-slate-600 mt-0.5 shrink-0" />
+                                )}
+                                <div className="min-w-0">
+                                  <span
+                                    className={
+                                      sub.status === 'done'
+                                        ? 'text-slate-200'
+                                        : sub.status === 'running'
+                                          ? 'text-white font-medium'
+                                          : sub.status === 'error'
+                                            ? 'text-red-300 font-medium'
+                                            : 'text-slate-500'
+                                    }
+                                  >
+                                    <span className="font-mono text-slate-400 mr-1.5">{sub.id}</span>
+                                    {sub.label}
+                                  </span>
+                                  {sub.detail && (
+                                    <div
+                                      className={`text-[11px] mt-0.5 break-all ${
+                                        sub.status === 'error'
+                                          ? 'text-red-300'
+                                          : sub.status === 'running'
+                                            ? 'text-cyan-300'
+                                            : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {sub.detail}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              {typeof sub.percent === 'number' && sub.status === 'running' && (
+                                <span className="font-mono text-cyan-300 shrink-0">
+                                  {sub.percent}%
+                                </span>
+                              )}
+                            </div>
+
+                            {typeof sub.percent === 'number' && sub.status === 'running' && (
+                              <div className="pl-5">
+                                <Progress
+                                  percent={sub.percent}
+                                  size="small"
+                                  showInfo={false}
+                                  strokeColor="#22d3ee"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Khung Nhật ký tiến trình trực tiếp */}
+              <div className="rounded-2xl bg-[#080d18] border border-slate-800 overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                  <span className="flex items-center gap-1.5 font-medium text-slate-300">
+                    <CodeOutlined className="text-cyan-400" />
+                    Nhật ký tiến trình trực tiếp ({activityLogs.length} sự kiện)
+                  </span>
+                  <span>Tự động cập nhật theo thời gian thực</span>
+                </div>
+                <div
+                  ref={logContainerRef}
+                  className="max-h-44 overflow-y-auto p-3 font-mono text-[11px] space-y-1"
+                >
+                  {activityLogs.length === 0 ? (
+                    <div className="text-slate-500">Đang chờ tín hiệu từ hệ thống...</div>
+                  ) : (
+                    activityLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className={
+                          log.level === 'error'
+                            ? 'text-red-400'
+                            : log.level === 'success'
+                              ? 'text-emerald-400'
+                              : 'text-slate-300'
+                        }
+                      >
+                        <span className="text-slate-500 mr-2">[{log.time}]</span>
+                        <span>{log.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
-        </Card>
-      )}
+          </Card>
+        );
+      })()}
 
       {/* BƯỚC 4: HOÀN TẤT & MỞ THƯ MỤC LƯU */}
       {step === 3 && (

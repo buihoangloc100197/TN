@@ -10,6 +10,18 @@ export interface DesktopAppInfo {
   defaultExportDir: string;
 }
 
+export interface ProcessProgressPayload {
+  phase: 'extract-audio' | 'render-video';
+  percent: number;
+  currentTimeSec: number;
+  totalDurationSec: number;
+  frame?: number;
+  fps?: number;
+  speed?: string;
+  sizeText?: string;
+  message: string;
+}
+
 export interface ZorenDesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
   selectVideoFile: () => Promise<SelectedVideoFile | null>;
@@ -21,13 +33,15 @@ export interface ZorenDesktopBridge {
   onDeepLink: (callback: (url: string) => void) => () => void;
   probeVideo: (videoPath: string) => Promise<{ durationSec: number }>;
   extractAudioForAi: (
-    videoPath: string
+    videoPath: string,
+    durationSec?: number
   ) => Promise<{ audioBase64: string; sizeBytes: number }>;
   renderFinalVideo: (args: {
     videoPath: string;
     exportDir: string;
     projectTitle: string;
     burnSubtitles: boolean;
+    durationSec?: number;
     segments: Array<{
       id: number;
       start: number;
@@ -35,6 +49,10 @@ export interface ZorenDesktopBridge {
       translatedText: string;
     }>;
   }) => Promise<{ outputVideoPath: string; srtPath: string }>;
+  cancelProcessing: () => Promise<boolean>;
+  onProcessProgress: (
+    callback: (payload: ProcessProgressPayload) => void
+  ) => () => void;
   checkForUpdates: () => Promise<{ status: string; message?: string }>;
   installUpdateNow: () => Promise<boolean>;
   onUpdateStatus: (
