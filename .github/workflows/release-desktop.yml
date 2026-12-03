@@ -55,4 +55,6 @@ jobs:
           generate_release_notes: true
           files: |
             desktop/release/*.exe
+            desktop/release/*.blockmap
+            desktop/release/latest.yml
             desktop/release/SHA256SUMS.txt

@@ -6,6 +6,7 @@ import {
   safeStorage,
   shell,
 } from 'electron';
+import { autoUpdater } from 'electron-updater';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -138,6 +139,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(() => {
     createWindow();
+    setupAutoUpdater();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -152,6 +154,82 @@ if (!gotSingleInstanceLock) {
     }
   });
 }
+
+// ============================================================================
+// IN-APP AUTO-UPDATER (electron-updater + GitHub Releases)
+// ============================================================================
+
+function sendUpdateStatus(payload: {
+  status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+  version?: string;
+  percent?: number;
+  message?: string;
+}): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('zoren:update-status', payload);
+  }
+}
+
+function setupAutoUpdater(): void {
+  if (!app.isPackaged) return;
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ status: 'checking' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({ status: 'available', version: info?.version });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({ status: 'not-available' });
+  });
+
+  autoUpdater.on('download-progress', (progressObj) => {
+    sendUpdateStatus({
+      status: 'downloading',
+      percent: Math.round(progressObj?.percent || 0),
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({ status: 'downloaded', version: info?.version });
+  });
+
+  autoUpdater.on('error', (err) => {
+    sendUpdateStatus({
+      status: 'error',
+      message: err?.message || 'Không thể kiểm tra cập nhật.',
+    });
+  });
+
+  // Tự động kiểm tra bản mới sau 4 giây kể từ khi mở App
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 4000);
+}
+
+ipcMain.handle('zoren:check-updates', async () => {
+  if (!app.isPackaged) {
+    return { status: 'dev-mode' };
+  }
+  try {
+    await autoUpdater.checkForUpdates();
+    return { status: 'checking' };
+  } catch (err: any) {
+    return { status: 'error', message: err?.message || 'Lỗi kiểm tra cập nhật.' };
+  }
+});
+
+ipcMain.handle('zoren:install-update', () => {
+  if (app.isPackaged) {
+    autoUpdater.quitAndInstall(false, true);
+  }
+  return true;
+});
 
 // ============================================================================
 // IPC HANDLERS (SECURE BRIDGE)

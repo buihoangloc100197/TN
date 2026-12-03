@@ -35,6 +35,16 @@ export interface ZorenDesktopBridge {
       translatedText: string;
     }>;
   }) => Promise<{ outputVideoPath: string; srtPath: string }>;
+  checkForUpdates: () => Promise<{ status: string; message?: string }>;
+  installUpdateNow: () => Promise<boolean>;
+  onUpdateStatus: (
+    callback: (payload: {
+      status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+      version?: string;
+      percent?: number;
+      message?: string;
+    }) => void
+  ) => () => void;
 }
 
 export interface ZorenUserProfile {

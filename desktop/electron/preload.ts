@@ -62,4 +62,24 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     }>;
   }): Promise<{ outputVideoPath: string; srtPath: string }> =>
     ipcRenderer.invoke('zoren:render-video', args),
+
+  checkForUpdates: (): Promise<{ status: string; message?: string }> =>
+    ipcRenderer.invoke('zoren:check-updates'),
+
+  installUpdateNow: (): Promise<boolean> =>
+    ipcRenderer.invoke('zoren:install-update'),
+
+  onUpdateStatus: (
+    callback: (payload: {
+      status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+      version?: string;
+      percent?: number;
+      message?: string;
+    }) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: any) =>
+      callback(payload);
+    ipcRenderer.on('zoren:update-status', handler);
+    return () => ipcRenderer.removeListener('zoren:update-status', handler);
+  },
 });
