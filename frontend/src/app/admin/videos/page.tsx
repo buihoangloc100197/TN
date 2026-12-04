@@ -126,9 +126,16 @@ export default function AdminVideosPage() {
           </p>
         </div>
 
-        {/* KPI Cards */}
+        {/* KPI Cards (bấm trực tiếp để lọc bảng tương ứng) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('');
+              setPage(1);
+            }}
+            className="text-left rounded-2xl border border-white/[0.08] hover:border-cyan-400/40 bg-white/[0.03] hover:bg-white/[0.05] p-4 flex items-center justify-between transition-colors"
+          >
             <div>
               <p className="text-xs text-zinc-400">Tổng số video</p>
               <p className="text-2xl font-bold text-white mt-1">{summary.totalVideos}</p>
@@ -136,9 +143,16 @@ export default function AdminVideosPage() {
             <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center">
               <Film className="w-5 h-5 text-cyan-300" />
             </div>
-          </div>
+          </button>
 
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('HOAN_TAT');
+              setPage(1);
+            }}
+            className="text-left rounded-2xl border border-white/[0.08] hover:border-emerald-400/40 bg-white/[0.03] hover:bg-white/[0.05] p-4 flex items-center justify-between transition-colors"
+          >
             <div>
               <p className="text-xs text-zinc-400">Hoàn thành</p>
               <p className="text-2xl font-bold text-emerald-400 mt-1">{summary.completedVideos}</p>
@@ -146,9 +160,16 @@ export default function AdminVideosPage() {
             <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center">
               <CheckCircle2 className="w-5 h-5 text-emerald-400" />
             </div>
-          </div>
+          </button>
 
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('THAT_BAI');
+              setPage(1);
+            }}
+            className="text-left rounded-2xl border border-white/[0.08] hover:border-rose-400/40 bg-white/[0.03] hover:bg-white/[0.05] p-4 flex items-center justify-between transition-colors"
+          >
             <div>
               <p className="text-xs text-zinc-400">Gặp lỗi / Thất bại</p>
               <p className="text-2xl font-bold text-rose-400 mt-1">{summary.failedVideos}</p>
@@ -156,7 +177,7 @@ export default function AdminVideosPage() {
             <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-400/30 flex items-center justify-center">
               <XCircle className="w-5 h-5 text-rose-400" />
             </div>
-          </div>
+          </button>
 
           <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 flex items-center justify-between">
             <div>
