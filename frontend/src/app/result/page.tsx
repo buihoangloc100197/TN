@@ -91,7 +91,10 @@ function ResultContent() {
         const rawList = res.data?.data?.items || [];
         const validList = rawList.filter(
           (v: any) =>
-            v.trang_thai_xu_ly !== 'CHO_TAI_LEN' && Boolean(v.khoa_luu_tru_video_goc)
+            v.trang_thai_xu_ly !== 'CHO_TAI_LEN' &&
+            (Boolean(v.khoa_luu_tru_video_goc) ||
+              v.trang_thai_xu_ly === 'HOAN_TAT' ||
+              v.giai_doan_hien_tai === 'XUAT_DESKTOP_HOAN_TAT')
         );
         setAllVideos(validList);
         if (!initialVideoId && validList.length > 0) {

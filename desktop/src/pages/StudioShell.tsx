@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   App as AntdApp,
   Avatar,
@@ -41,27 +41,62 @@ export const StudioShell: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const manualCheckRef = useRef(false);
 
   useEffect(() => {
     window.zorenDesktop?.getAppInfo().then((info) => {
       if (info?.version) setAppVersion(info.version);
     }).catch(() => {});
-  }, []);
+
+    if (!window.zorenDesktop?.onUpdateStatus) return;
+    return window.zorenDesktop.onUpdateStatus((payload) => {
+      if (!manualCheckRef.current) return;
+      if (payload.status === 'not-available') {
+        manualCheckRef.current = false;
+        setCheckingUpdate(false);
+        message.success('Đây đã là phiên bản mới nhất!');
+      } else if (payload.status === 'available') {
+        manualCheckRef.current = false;
+        setCheckingUpdate(false);
+        message.info(
+          `Phát hiện phiên bản mới v${payload.version || ''} — đang tự động tải về...`
+        );
+      } else if (payload.status === 'error') {
+        manualCheckRef.current = false;
+        setCheckingUpdate(false);
+        message.warning(payload.message || 'Không thể kiểm tra bản cập nhật.');
+      }
+    });
+  }, [message]);
 
   const handleManualCheckUpdate = async () => {
     if (!window.zorenDesktop?.checkForUpdates) return;
     setCheckingUpdate(true);
+    manualCheckRef.current = true;
     try {
       const res = await window.zorenDesktop.checkForUpdates();
       if (res?.status === 'dev-mode') {
-        message.info('Đang chạy ở chế độ phát triển.');
+        manualCheckRef.current = false;
+        setCheckingUpdate(false);
+        message.info('Đây là phiên bản phát triển cục bộ.');
       } else if (res?.status === 'error') {
+        manualCheckRef.current = false;
+        setCheckingUpdate(false);
         message.warning(res.message || 'Không thể kiểm tra bản cập nhật.');
       } else {
         message.info('Đang kiểm tra phiên bản mới từ máy chủ...');
+        // Fallback nếu sau 8 giây không có sự kiện trả về
+        setTimeout(() => {
+          if (manualCheckRef.current) {
+            manualCheckRef.current = false;
+            setCheckingUpdate(false);
+            message.success('Đây đã là phiên bản mới nhất!');
+          }
+        }, 8000);
       }
-    } finally {
-      setTimeout(() => setCheckingUpdate(false), 1500);
+    } catch {
+      manualCheckRef.current = false;
+      setCheckingUpdate(false);
     }
   };
 

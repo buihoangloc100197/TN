@@ -12,6 +12,7 @@ import {
   Clock,
   Film,
   Loader2,
+  Play,
   Trash2,
   X,
   XCircle,
@@ -50,6 +51,26 @@ export default function AdminVideosPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [deletingVideo, setDeletingVideo] = useState<AdminVideoRow | null>(null);
+  const [previewVideo, setPreviewVideo] = useState<{
+    row: AdminVideoRow;
+    streamUrl?: string | null;
+    loading: boolean;
+  } | null>(null);
+
+  const handleOpenPreview = async (row: AdminVideoRow) => {
+    setPreviewVideo({ row, streamUrl: null, loading: true });
+    try {
+      const res = await apiClient.get(`/videos/${row.ma_video}`);
+      const d = res.data?.data;
+      setPreviewVideo({
+        row,
+        streamUrl: d?.outputVideoStreamUrl || d?.sourceVideoStreamUrl || null,
+        loading: false,
+      });
+    } catch {
+      setPreviewVideo({ row, streamUrl: null, loading: false });
+    }
+  };
 
   const fetchVideos = useCallback(async () => {
     setLoading(true);
@@ -160,7 +181,7 @@ export default function AdminVideosPage() {
               value: statusFilter,
               onChange: setStatusFilter,
               options: [
-                { label: 'Hoàn thành', value: 'HOAN_THANH' },
+                { label: 'Hoàn thành', value: 'HOAN_TAT' },
                 { label: 'Đang xử lý', value: 'DANG_XU_LY' },
                 { label: 'Chờ tải lên', value: 'CHO_TAI_LEN' },
                 { label: 'Thất bại', value: 'THAT_BAI' },
@@ -229,6 +250,7 @@ export default function AdminVideosPage() {
                       <td className="px-4 py-3.5">
                         <Badge
                           variant={
+                            v.trang_thai_xu_ly === 'HOAN_TAT' ||
                             v.trang_thai_xu_ly === 'HOAN_THANH'
                               ? 'success'
                               : v.trang_thai_xu_ly === 'THAT_BAI'
@@ -236,21 +258,36 @@ export default function AdminVideosPage() {
                                 : 'warning'
                           }
                         >
-                          {v.trang_thai_xu_ly} ({v.phan_tram_tien_do ?? 0}%)
+                          {v.trang_thai_xu_ly === 'HOAN_TAT' ||
+                          v.trang_thai_xu_ly === 'HOAN_THANH'
+                            ? 'Hoàn thành'
+                            : v.trang_thai_xu_ly}{' '}
+                          ({v.phan_tram_tien_do ?? 0}%)
                         </Badge>
                       </td>
                       <td className="px-4 py-3.5 text-xs text-zinc-400">
                         {v.ngay_tao ? new Date(v.ngay_tao).toLocaleString('vi-VN') : '—'}
                       </td>
                       <td className="px-4 py-3.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setDeletingVideo(v)}
-                          title="Xóa video"
-                          className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPreview(v)}
+                            title="Xem video"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-xs font-semibold transition-colors"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            Xem
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingVideo(v)}
+                            title="Xóa video"
+                            className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -259,6 +296,68 @@ export default function AdminVideosPage() {
             </table>
           </div>
         </div>
+
+        {/* Centered Video Preview Modal */}
+        {previewVideo && (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-3xl rounded-3xl bg-[#101526] border border-white/15 p-6 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-lg font-bold text-white truncate">
+                    {previewVideo.row.tieu_de_video}
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    @{previewVideo.row.ten_dang_nhap} •{' '}
+                    {(previewVideo.row.ngon_ngu_nguon || 'auto').toUpperCase()} →{' '}
+                    {(previewVideo.row.ngon_ngu_dich || 'vi').toUpperCase()} •{' '}
+                    {Math.ceil((previewVideo.row.thoi_luong_giay || 60) / 60)} phút
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewVideo(null)}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {previewVideo.loading ? (
+                <div className="h-64 rounded-2xl bg-black/60 border border-white/10 flex items-center justify-center text-zinc-400 text-sm">
+                  <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                  Đang nạp trình phát video...
+                </div>
+              ) : previewVideo.streamUrl ? (
+                <div className="rounded-2xl overflow-hidden bg-black border border-white/10">
+                  <video
+                    key={previewVideo.streamUrl}
+                    src={previewVideo.streamUrl}
+                    controls
+                    playsInline
+                    autoPlay
+                    className="w-full max-h-[460px] mx-auto bg-black"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#0a0f1d] border border-cyan-500/25 p-8 text-center space-y-2">
+                  <Film className="w-10 h-10 text-cyan-400 mx-auto" />
+                  <p className="text-sm font-semibold text-white">
+                    Video thành phẩm được xuất và lưu trực tiếp trên máy tính người dùng (ZOREN Studio Desktop)
+                  </p>
+                  <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                    Hệ thống lưu trữ thông tin dự án &amp; thời lượng trên máy chủ để đảm bảo quyền riêng tư và không chiếm dung lượng đám mây.
+                  </p>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <Button variant="outline" onClick={() => setPreviewVideo(null)}>
+                  Đóng
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Confirm Delete Modal */}
         {deletingVideo && (

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  App as AntdApp,
   Button,
   Card,
   Empty,
@@ -26,10 +27,75 @@ const { Title, Text } = Typography;
 export const ProjectsPage: React.FC<{
   onNavigate: (tab: string) => void;
 }> = ({ onNavigate }) => {
+  const { message } = AntdApp.useApp();
   const localProjects = useAuthStore((s) => s.localProjects);
   const [keyword, setKeyword] = useState('');
-  const [previewProject, setPreviewProject] = useState<LocalExportProject | null>(null);
-  const [tiktokProject, setTiktokProject] = useState<LocalExportProject | null>(null);
+  const [previewVideo, setPreviewVideo] = useState<{
+    title: string;
+    videoPath: string;
+    exportDir: string;
+  } | null>(null);
+  const [tiktokTarget, setTiktokTarget] = useState<{
+    title: string;
+    videoPath: string;
+    targetLang: string;
+  } | null>(null);
+
+  const resolveProjectVideoPath = async (
+    p: LocalExportProject
+  ): Promise<string | null> => {
+    if (!window.zorenDesktop?.statFile) return p.outputVideoPath || null;
+    const candidates: string[] = [];
+    if (p.outputVideoPath) candidates.push(p.outputVideoPath);
+    const cleanSpace = (p.title || 'zoren_video')
+      .replace(/[<>:"/\\|?*]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const cleanUnderscore = (p.title || 'zoren_video')
+      .replace(/[<>:"/\\|?*]+/g, '_')
+      .replace(/\s+/g, '_')
+      .slice(0, 80);
+    if (p.exportDir) {
+      candidates.push(`${p.exportDir}\\${cleanSpace}.mp4`);
+      candidates.push(`${p.exportDir}\\${cleanSpace}_zoren.mp4`);
+      candidates.push(`${p.exportDir}\\${cleanUnderscore}_zoren.mp4`);
+      candidates.push(`${p.exportDir}\\${cleanUnderscore}.mp4`);
+    }
+    for (const c of candidates) {
+      const st = await window.zorenDesktop.statFile(c);
+      if (st?.exists) return c;
+    }
+    return null;
+  };
+
+  const handleOpenPreview = async (p: LocalExportProject) => {
+    const resolved = await resolveProjectVideoPath(p);
+    if (!resolved) {
+      message.warning(
+        'Không tìm thấy tệp video MP4 trên máy (có thể tệp đã bị di chuyển hoặc xóa).'
+      );
+      return;
+    }
+    setPreviewVideo({
+      title: p.title,
+      videoPath: resolved,
+      exportDir: p.exportDir,
+    });
+  };
+
+  const handleOpenTikTok = async (p: LocalExportProject) => {
+    const resolved = await resolveProjectVideoPath(p);
+    if (!resolved) {
+      message.warning('Không tìm thấy tệp video MP4 trên máy để đăng lên TikTok.');
+      return;
+    }
+    setTiktokTarget({
+      title: p.title,
+      videoPath: resolved,
+      targetLang: p.targetLang || 'vi',
+    });
+  };
 
   const filtered = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -127,26 +193,22 @@ export const ProjectsPage: React.FC<{
                 key: 'action',
                 render: (_, r) => (
                   <Space size={6}>
-                    {r.outputVideoPath && (
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        icon={<PlayCircleOutlined />}
-                        onClick={() => setPreviewProject(r)}
-                      >
-                        Xem
-                      </Button>
-                    )}
-                    {r.outputVideoPath && (
-                      <Button
-                        size="small"
-                        icon={<CloudUploadOutlined />}
-                        onClick={() => setTiktokProject(r)}
-                      >
-                        TikTok
-                      </Button>
-                    )}
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<PlayCircleOutlined />}
+                      onClick={() => handleOpenPreview(r)}
+                    >
+                      Xem
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<CloudUploadOutlined />}
+                      onClick={() => handleOpenTikTok(r)}
+                    >
+                      TikTok
+                    </Button>
                     <Button
                       size="small"
                       icon={<FolderOpenOutlined />}
@@ -163,48 +225,48 @@ export const ProjectsPage: React.FC<{
       </Card>
 
       <Modal
-        open={Boolean(previewProject)}
-        onCancel={() => setPreviewProject(null)}
-        title={previewProject?.title || 'Xem trước video thành phẩm'}
+        open={Boolean(previewVideo)}
+        onCancel={() => setPreviewVideo(null)}
+        title={previewVideo?.title || 'Xem trước video thành phẩm'}
         footer={[
           <Button
             key="open"
             icon={<FolderOpenOutlined />}
             onClick={() =>
-              previewProject &&
-              handleOpenFolder(previewProject.outputVideoPath || previewProject.exportDir)
+              previewVideo &&
+              handleOpenFolder(previewVideo.videoPath || previewVideo.exportDir)
             }
           >
             Mở tệp trong thư mục
           </Button>,
-          <Button key="close" type="primary" onClick={() => setPreviewProject(null)}>
+          <Button key="close" type="primary" onClick={() => setPreviewVideo(null)}>
             Đóng
           </Button>,
         ]}
-        width={820}
+        width={840}
         centered
         destroyOnClose
       >
-        {previewProject?.outputVideoPath && (
-          <div className="rounded-xl overflow-hidden bg-black border border-slate-700">
+        {previewVideo?.videoPath && (
+          <div className="rounded-xl overflow-hidden bg-black border border-slate-700 shadow-2xl">
             <video
-              key={previewProject.outputVideoPath}
-              src={`zoren-media://local?path=${encodeURIComponent(previewProject.outputVideoPath)}`}
+              key={previewVideo.videoPath}
+              src={`zoren-media://local?path=${encodeURIComponent(previewVideo.videoPath)}`}
               controls
               playsInline
               autoPlay
-              className="w-full max-h-[480px] mx-auto bg-black"
+              className="w-full max-h-[500px] mx-auto bg-black"
             />
           </div>
         )}
       </Modal>
 
       <TikTokPublishModal
-        open={Boolean(tiktokProject)}
-        onClose={() => setTiktokProject(null)}
-        videoFilePath={tiktokProject?.outputVideoPath || ''}
-        defaultTitle={tiktokProject?.title || ''}
-        targetLang={tiktokProject?.targetLang || 'vi'}
+        open={Boolean(tiktokTarget)}
+        onClose={() => setTiktokTarget(null)}
+        videoFilePath={tiktokTarget?.videoPath || ''}
+        defaultTitle={tiktokTarget?.title || ''}
+        targetLang={tiktokTarget?.targetLang || 'vi'}
       />
     </div>
   );
