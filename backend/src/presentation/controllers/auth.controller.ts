@@ -36,18 +36,13 @@ export class AuthAndUsersController {
     private readonly googleOAuth: GoogleOAuthService
   ) {}
 
-  // Health Check kiểm tra kết nối Microsoft SSMS SQL Server 2022 & trạng thái Cloud Storage
+  // Health Check tối giản (không tiết lộ tên CSDL, kiến trúc hay dịch vụ nội bộ ra ngoài)
   @Get('system/health')
   async healthCheck() {
-    const packages = await this.spExecutor.executeSp(
-      `EXEC dbo.sp_lay_danh_sach_goi_dich_vu`
-    );
+    await this.spExecutor.executeSp(`SELECT 1 AS ok`);
     return {
       success: true,
-      service: 'ZOREN AI Video Localization Backend',
-      database: 'Microsoft SSMS SQL Server 2022 (CSDL_SAAS_AI_DICH_THUAT_LONG_TIENG)',
-      activePackagesCount: packages?.length || 0,
-      cloudStorage: this.mediaStorage.getCloudStatus(),
+      status: 'ok',
       timestamp: new Date().toISOString(),
     };
   }
