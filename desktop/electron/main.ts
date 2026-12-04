@@ -238,16 +238,122 @@ function writeMonoWav24k(filePath: string, floatSamples: Float32Array): void {
   fs.writeFileSync(filePath, Buffer.concat([header, pcm]));
 }
 
+function resolveVoiceAndProsody(
+  targetLang: string,
+  voiceMode: 'auto' | 'female' | 'male',
+  speaker?: string,
+  emotion?: string,
+  slotDurationSec?: number,
+  textLength?: number
+): { voiceName: string; rate: string; pitch: string; volume: string } {
+  const langVoices = CLOUD_TTS_VOICES[targetLang] || CLOUD_TTS_VOICES.vi;
+
+  // 1. Chọn giọng Nam / Nữ theo phân vai AI (khi voiceMode === 'auto') hoặc theo lựa chọn cố định
+  let isMale = voiceMode === 'male';
+  if (voiceMode === 'auto') {
+    isMale = speaker === 'male_young' || speaker === 'male_elder';
+  }
+  const voiceName = isMale ? langVoices.male : langVoices.female;
+
+  // 2. Nền cao độ & nhịp đọc theo độ tuổi / giới tính nhân vật
+  let pitchHz = 0;
+  let ratePct = 0;
+  let volPct = 0;
+
+  if (voiceMode === 'auto') {
+    switch (speaker) {
+      case 'female_young':
+        pitchHz = 4;
+        ratePct = 3;
+        break;
+      case 'female_elder':
+        pitchHz = -18;
+        ratePct = -8;
+        break;
+      case 'male_young':
+        pitchHz = 5;
+        ratePct = 3;
+        break;
+      case 'male_elder':
+        pitchHz = -20;
+        ratePct = -10;
+        break;
+      case 'child':
+        pitchHz = 28;
+        ratePct = 9;
+        break;
+      default:
+        break;
+    }
+  }
+
+  // 3. Biểu cảm ngữ điệu theo cảm xúc từng câu thoại
+  switch (emotion) {
+    case 'angry':
+      pitchHz += 7;
+      ratePct += 10;
+      volPct += 12;
+      break;
+    case 'sad':
+      pitchHz -= 7;
+      ratePct -= 10;
+      volPct -= 5;
+      break;
+    case 'happy':
+      pitchHz += 8;
+      ratePct += 7;
+      volPct += 6;
+      break;
+    case 'urgent':
+      pitchHz += 5;
+      ratePct += 14;
+      volPct += 8;
+      break;
+    case 'whisper':
+      pitchHz -= 4;
+      ratePct -= 7;
+      volPct -= 14;
+      break;
+    default:
+      break;
+  }
+
+  // 4. Tự động đẩy nhẹ nhịp đọc nếu câu dịch dài hơn khoảng thời gian sub cho phép
+  if (slotDurationSec && slotDurationSec > 0.4 && textLength && textLength > 12) {
+    const estNaturalSec = textLength / 15; // ~15 ký tự tiếng Việt / giây
+    if (estNaturalSec > slotDurationSec * 1.15) {
+      const neededBoost = Math.min(20, Math.round(((estNaturalSec / slotDurationSec) - 1) * 40));
+      ratePct += neededBoost;
+    }
+  }
+
+  const clampedPitch = Math.max(-30, Math.min(35, pitchHz));
+  const clampedRate = Math.max(-22, Math.min(28, ratePct));
+  const clampedVol = Math.max(-20, Math.min(20, volPct));
+
+  return {
+    voiceName,
+    pitch: `${clampedPitch >= 0 ? '+' : ''}${clampedPitch}Hz`,
+    rate: `${clampedRate >= 0 ? '+' : ''}${clampedRate}%`,
+    volume: `${clampedVol >= 0 ? '+' : ''}${clampedVol}%`,
+  };
+}
+
 async function synthesizeCloudTtsTrack(
   ffmpegBin: string,
-  segments: Array<{ id: number; start: number; end: number; translatedText: string }>,
+  segments: Array<{
+    id: number;
+    start: number;
+    end: number;
+    translatedText: string;
+    speaker?: string;
+    emotion?: string;
+  }>,
   targetLang: string,
-  voiceGender: 'female' | 'male',
+  voiceGender: 'auto' | 'female' | 'male',
   totalDurationSec: number,
   outWavPath: string
 ): Promise<number> {
-  const langVoices = CLOUD_TTS_VOICES[targetLang] || CLOUD_TTS_VOICES.vi;
-  const voiceName = voiceGender === 'male' ? langVoices.male : langVoices.female;
   const validSegments = (segments || []).filter(
     (s) => s.translatedText && s.translatedText.trim().length > 0
   );
@@ -270,13 +376,26 @@ async function synthesizeCloudTtsTrack(
       batch.map(async (seg) => {
         const cleanText = seg.translatedText.replace(/\s+/g, ' ').trim();
         if (!cleanText) return;
+        const slotSec = Math.max(0.5, Number(seg.end || 0) - Number(seg.start || 0));
+        const profile = resolveVoiceAndProsody(
+          targetLang,
+          voiceGender,
+          seg.speaker,
+          seg.emotion,
+          slotSec,
+          cleanText.length
+        );
         const tts = new MsEdgeTTS();
         try {
           await tts.setMetadata(
-            voiceName,
+            profile.voiceName,
             OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
           );
-          const { audioStream } = tts.toStream(cleanText);
+          const { audioStream } = tts.toStream(cleanText, {
+            rate: profile.rate,
+            pitch: profile.pitch,
+            volume: profile.volume,
+          });
           const mp3Chunks: Buffer[] = [];
           for await (const chunk of audioStream) {
             mp3Chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -314,7 +433,7 @@ async function synthesizeCloudTtsTrack(
       percent: pct,
       currentTimeSec: completed,
       totalDurationSec: validSegments.length,
-      message: `Đang gọi Cloud Neural TTS API (${voiceName}): ${completed} / ${validSegments.length} câu (${pct}%)`,
+      message: `Đang gọi Cloud Neural TTS API (Phân vai & Ngữ điệu cảm xúc): ${completed} / ${validSegments.length} câu (${pct}%)`,
     });
   }
 
@@ -325,7 +444,7 @@ async function synthesizeCloudTtsTrack(
       percent: 100,
       currentTimeSec: validSegments.length,
       totalDurationSec: validSegments.length,
-      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng AI (tỷ lệ 65% giọng Việt / 35% âm gốc)`,
+      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng AI đa nhân vật (65% giọng Việt / 35% âm gốc)`,
     });
   }
   return synthesizedCount;
@@ -890,7 +1009,7 @@ ipcMain.handle(
       projectTitle: string;
       burnSubtitles: boolean;
       audioMode?: 'dubbing' | 'subtitle_only';
-      voiceGender?: 'female' | 'male';
+      voiceGender?: 'auto' | 'female' | 'male';
       targetLang?: string;
       resolution?: 'original' | '720p' | '1080p' | '4k';
       durationSec?: number;
@@ -899,6 +1018,8 @@ ipcMain.handle(
         start: number;
         end: number;
         translatedText: string;
+        speaker?: string;
+        emotion?: string;
       }>;
     }
   ) => {
@@ -944,7 +1065,7 @@ ipcMain.handle(
           ffmpegBin,
           args.segments,
           args.targetLang || 'vi',
-          args.voiceGender || 'female',
+          args.voiceGender || 'auto',
           totalSec,
           tempDubWavPath
         );

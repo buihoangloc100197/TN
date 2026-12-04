@@ -33,12 +33,29 @@ interface DesktopJobPayload {
   exp: number;
 }
 
+type SpeakerArchetype =
+  | 'female_young'
+  | 'male_young'
+  | 'female_elder'
+  | 'male_elder'
+  | 'child';
+
+type EmotionTone =
+  | 'neutral'
+  | 'sad'
+  | 'angry'
+  | 'happy'
+  | 'urgent'
+  | 'whisper';
+
 interface TranslatedSegment {
   id: number;
   start: number;
   end: number;
   originalText: string;
   translatedText: string;
+  speaker?: SpeakerArchetype;
+  emotion?: EmotionTone;
 }
 
 const LANG_NAMES: Record<string, string> = {
@@ -587,14 +604,34 @@ export class DesktopController {
     ].filter(Boolean) as Array<{ name: string; url: string; key: string; model: string }>;
 
     const systemPrompt =
-      `You are a professional video subtitle and dubbing translator. ` +
-      `Translate all subtitle lines from ${sourceLang} to natural, spoken ${targetName}. ` +
-      `Keep translations concise so they fit the spoken timing. ` +
-      `Return ONLY a valid JSON array of objects: [{"id": number, "translated": string}]. No markdown or extra text.`;
+      `You are a professional drama dubbing translator and voice director. ` +
+      `Translate all subtitle lines from ${sourceLang} to natural, expressive, spoken ${targetName} with proper punctuation (commas, question marks, exclamation marks, ellipsis) so voice actors sound emotional and natural. ` +
+      `For EACH line, also infer from dialogue context, pronouns, and titles:\n` +
+      `- "speaker": one of "female_young", "male_young", "female_elder", "male_elder", "child"\n` +
+      `- "emotion": one of "neutral", "sad", "angry", "happy", "urgent", "whisper"\n` +
+      `Return ONLY a valid JSON array of objects: [{"id": number, "translated": string, "speaker": string, "emotion": string}]. No markdown or extra text.`;
 
     // Chia nhỏ từng lô 25 câu + xoay vòng tự động qua các pool model miễn phí (Groq Qwen -> GPT-OSS-120B -> GPT-OSS-20B -> OpenRouter)
     const BATCH_SIZE = 25;
-    const translatedMap = new Map<number, string>();
+    const translatedMap = new Map<
+      number,
+      { text: string; speaker?: SpeakerArchetype; emotion?: EmotionTone }
+    >();
+    const validSpeakers = new Set<SpeakerArchetype>([
+      'female_young',
+      'male_young',
+      'female_elder',
+      'male_elder',
+      'child',
+    ]);
+    const validEmotions = new Set<EmotionTone>([
+      'neutral',
+      'sad',
+      'angry',
+      'happy',
+      'urgent',
+      'whisper',
+    ]);
     const providersUsed = new Set<string>();
 
     for (let offset = 0; offset < segments.length; offset += BATCH_SIZE) {
@@ -634,6 +671,8 @@ export class DesktopController {
           const parsed = JSON.parse(match[0]) as Array<{
             id: number;
             translated: string;
+            speaker?: string;
+            emotion?: string;
           }>;
           let countInBatch = 0;
           for (const item of parsed) {
@@ -643,7 +682,17 @@ export class DesktopController {
               typeof item.translated === 'string' &&
               item.translated.trim().length > 0
             ) {
-              translatedMap.set(item.id, item.translated.trim());
+              const spk = validSpeakers.has(item.speaker as SpeakerArchetype)
+                ? (item.speaker as SpeakerArchetype)
+                : undefined;
+              const emo = validEmotions.has(item.emotion as EmotionTone)
+                ? (item.emotion as EmotionTone)
+                : 'neutral';
+              translatedMap.set(item.id, {
+                text: item.translated.trim(),
+                speaker: spk,
+                emotion: emo,
+              });
               countInBatch++;
             }
           }
@@ -667,13 +716,18 @@ export class DesktopController {
       }
     }
 
-    const merged: TranslatedSegment[] = segments.map((s) => ({
-      id: s.id,
-      start: s.start,
-      end: s.end,
-      originalText: s.text,
-      translatedText: translatedMap.get(s.id) || s.text,
-    }));
+    const merged: TranslatedSegment[] = segments.map((s) => {
+      const entry = translatedMap.get(s.id);
+      return {
+        id: s.id,
+        start: s.start,
+        end: s.end,
+        originalText: s.text,
+        translatedText: entry?.text || s.text,
+        speaker: entry?.speaker,
+        emotion: entry?.emotion || 'neutral',
+      };
+    });
 
     return {
       segments: merged,

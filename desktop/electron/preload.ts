@@ -59,7 +59,7 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     projectTitle: string;
     burnSubtitles: boolean;
     audioMode?: 'dubbing' | 'subtitle_only';
-    voiceGender?: 'female' | 'male';
+    voiceGender?: 'auto' | 'female' | 'male';
     targetLang?: string;
     resolution?: 'original' | '720p' | '1080p' | '4k';
     durationSec?: number;
@@ -68,6 +68,8 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
       start: number;
       end: number;
       translatedText: string;
+      speaker?: string;
+      emotion?: string;
     }>;
   }): Promise<{ outputVideoPath: string; srtPath: string }> =>
     ipcRenderer.invoke('zoren:render-video', args),

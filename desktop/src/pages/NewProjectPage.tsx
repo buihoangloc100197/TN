@@ -127,7 +127,7 @@ export const NewProjectPage: React.FC<{
   const [projectTitle, setProjectTitle] = useState('');
   const [sourceLang, setSourceLang] = useState('auto');
   const [targetLang, setTargetLang] = useState('vi');
-  const [voiceGender, setVoiceGender] = useState<'female' | 'male'>('female');
+  const [voiceGender, setVoiceGender] = useState<'auto' | 'female' | 'male'>('auto');
   const [audioMode, setAudioMode] = useState<'dubbing' | 'subtitle_only'>(
     'dubbing'
   );
@@ -809,7 +809,11 @@ export const NewProjectPage: React.FC<{
                 </Form.Item>
 
                 {audioMode === 'dubbing' && (
-                  <Form.Item label="Giọng đọc lồng tiếng" className="!mb-0">
+                  <Form.Item
+                    label="Giọng đọc & Phân vai cảm xúc"
+                    extra="Chế độ Tự động phân vai giúp AI tự đổi giọng Nam / Nữ / Già / Trẻ & ngữ điệu cảm xúc theo từng câu thoại."
+                    className="!mb-0"
+                  >
                     <Radio.Group
                       value={voiceGender}
                       onChange={(e) => setVoiceGender(e.target.value)}
@@ -817,11 +821,14 @@ export const NewProjectPage: React.FC<{
                       buttonStyle="solid"
                       className="w-full"
                     >
-                      <Radio.Button value="female" className="w-1/2 text-center">
-                        Giọng Nữ tự nhiên
+                      <Radio.Button value="auto" className="w-1/3 text-center">
+                        Tự động phân vai
                       </Radio.Button>
-                      <Radio.Button value="male" className="w-1/2 text-center">
-                        Giọng Nam trầm ấm
+                      <Radio.Button value="female" className="w-1/3 text-center">
+                        Giọng Nữ
+                      </Radio.Button>
+                      <Radio.Button value="male" className="w-1/3 text-center">
+                        Giọng Nam
                       </Radio.Button>
                     </Radio.Group>
                   </Form.Item>
