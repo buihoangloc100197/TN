@@ -25,6 +25,19 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
   selectExportDir: (): Promise<string | null> =>
     ipcRenderer.invoke('zoren:select-export-dir'),
 
+  selectVideoFolder: (): Promise<{
+    folderPath: string;
+    folderName: string;
+    files: Array<{
+      path: string;
+      name: string;
+      title: string;
+      sizeBytes: number;
+      durationSec: number;
+      estimatedMinutes: number;
+    }>;
+  } | null> => ipcRenderer.invoke('zoren:select-video-folder'),
+
   openPath: (targetPath: string): Promise<boolean> =>
     ipcRenderer.invoke('zoren:open-path', targetPath),
 

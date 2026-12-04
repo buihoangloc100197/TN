@@ -30,10 +30,24 @@ export interface TiktokUploadProgressPayload {
   totalChunks: number;
 }
 
+export interface ScannedFolderVideo {
+  path: string;
+  name: string;
+  title: string;
+  sizeBytes: number;
+  durationSec: number;
+  estimatedMinutes: number;
+}
+
 export interface ZorenDesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
   getMediaUrl: (filePath: string) => Promise<string>;
   selectVideoFile: () => Promise<SelectedVideoFile | null>;
+  selectVideoFolder: () => Promise<{
+    folderPath: string;
+    folderName: string;
+    files: ScannedFolderVideo[];
+  } | null>;
   selectExportDir: () => Promise<string | null>;
   openPath: (targetPath: string) => Promise<boolean>;
   openExternal: (url: string) => Promise<boolean>;

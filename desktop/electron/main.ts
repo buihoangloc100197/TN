@@ -876,6 +876,77 @@ ipcMain.handle('zoren:select-export-dir', async () => {
   return result.filePaths[0];
 });
 
+ipcMain.handle('zoren:select-video-folder', async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Chọn thư mục chứa nhiều phim / tập video',
+    properties: ['openDirectory'],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+
+  const folderPath = result.filePaths[0];
+  const videoExts = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v']);
+  const entries = fs
+    .readdirSync(folderPath, { withFileTypes: true })
+    .filter((d) => d.isFile() && videoExts.has(path.extname(d.name).toLowerCase()))
+    .map((d) => d.name)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+
+  const ffprobeBin = getFfprobePath();
+  const files: Array<{
+    path: string;
+    name: string;
+    title: string;
+    sizeBytes: number;
+    durationSec: number;
+    estimatedMinutes: number;
+  }> = [];
+
+  const CONCURRENCY = 4;
+  for (let i = 0; i < entries.length; i += CONCURRENCY) {
+    const chunk = entries.slice(i, i + CONCURRENCY);
+    const probedChunk = await Promise.all(
+      chunk.map(async (name) => {
+        const fullPath = path.join(folderPath, name);
+        const stat = fs.statSync(fullPath);
+        let durationSec = 60;
+        try {
+          const { stdout } = await execFileAsync(ffprobeBin, [
+            '-v',
+            'error',
+            '-show_entries',
+            'format=duration',
+            '-of',
+            'default=noprint_wrappers=1:nokey=1',
+            fullPath,
+          ]);
+          durationSec = Math.max(1, Math.round(parseFloat(stdout.trim()) || 60));
+        } catch {
+          durationSec = Math.max(60, Math.round(stat.size / (12 * 1024 * 1024)) * 60);
+        }
+        return {
+          path: fullPath,
+          name,
+          title: name.replace(/\.[^.]+$/, ''),
+          sizeBytes: stat.size,
+          durationSec,
+          estimatedMinutes: Math.max(1, Math.ceil(durationSec / 60)),
+        };
+      })
+    );
+    files.push(...probedChunk);
+  }
+
+  return {
+    folderPath,
+    folderName: path.basename(folderPath),
+    files,
+  };
+});
+
 ipcMain.handle('zoren:open-path', async (_event, targetPath: string) => {
   const safeTarget = String(targetPath || '').trim() || getDefaultExportDir();
   if (!fs.existsSync(safeTarget)) {
