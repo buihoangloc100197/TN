@@ -4,17 +4,21 @@ import {
   Card,
   Empty,
   Input,
+  Modal,
   Space,
   Table,
   Tag,
   Typography,
 } from 'antd';
 import {
+  CloudUploadOutlined,
   FolderOpenOutlined,
+  PlayCircleOutlined,
   PlusCircleOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
 import { useAuthStore } from '@/store/useAuthStore';
+import { TikTokPublishModal } from '@/components/tiktok/TikTokPublishModal';
 import type { LocalExportProject } from '@/types/electron';
 
 const { Title, Text } = Typography;
@@ -24,6 +28,8 @@ export const ProjectsPage: React.FC<{
 }> = ({ onNavigate }) => {
   const localProjects = useAuthStore((s) => s.localProjects);
   const [keyword, setKeyword] = useState('');
+  const [previewProject, setPreviewProject] = useState<LocalExportProject | null>(null);
+  const [tiktokProject, setTiktokProject] = useState<LocalExportProject | null>(null);
 
   const filtered = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -120,19 +126,86 @@ export const ProjectsPage: React.FC<{
                 title: 'Thao tác',
                 key: 'action',
                 render: (_, r) => (
-                  <Button
-                    size="small"
-                    icon={<FolderOpenOutlined />}
-                    onClick={() => handleOpenFolder(r.exportDir)}
-                  >
-                    Mở thư mục
-                  </Button>
+                  <Space size={6}>
+                    {r.outputVideoPath && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<PlayCircleOutlined />}
+                        onClick={() => setPreviewProject(r)}
+                      >
+                        Xem
+                      </Button>
+                    )}
+                    {r.outputVideoPath && (
+                      <Button
+                        size="small"
+                        icon={<CloudUploadOutlined />}
+                        onClick={() => setTiktokProject(r)}
+                      >
+                        TikTok
+                      </Button>
+                    )}
+                    <Button
+                      size="small"
+                      icon={<FolderOpenOutlined />}
+                      onClick={() => handleOpenFolder(r.outputVideoPath || r.exportDir)}
+                    >
+                      Mở thư mục
+                    </Button>
+                  </Space>
                 ),
               },
             ]}
           />
         )}
       </Card>
+
+      <Modal
+        open={Boolean(previewProject)}
+        onCancel={() => setPreviewProject(null)}
+        title={previewProject?.title || 'Xem trước video thành phẩm'}
+        footer={[
+          <Button
+            key="open"
+            icon={<FolderOpenOutlined />}
+            onClick={() =>
+              previewProject &&
+              handleOpenFolder(previewProject.outputVideoPath || previewProject.exportDir)
+            }
+          >
+            Mở tệp trong thư mục
+          </Button>,
+          <Button key="close" type="primary" onClick={() => setPreviewProject(null)}>
+            Đóng
+          </Button>,
+        ]}
+        width={820}
+        centered
+        destroyOnClose
+      >
+        {previewProject?.outputVideoPath && (
+          <div className="rounded-xl overflow-hidden bg-black border border-slate-700">
+            <video
+              key={previewProject.outputVideoPath}
+              src={`zoren-media://local?path=${encodeURIComponent(previewProject.outputVideoPath)}`}
+              controls
+              playsInline
+              autoPlay
+              className="w-full max-h-[480px] mx-auto bg-black"
+            />
+          </div>
+        )}
+      </Modal>
+
+      <TikTokPublishModal
+        open={Boolean(tiktokProject)}
+        onClose={() => setTiktokProject(null)}
+        videoFilePath={tiktokProject?.outputVideoPath || ''}
+        defaultTitle={tiktokProject?.title || ''}
+        targetLang={tiktokProject?.targetLang || 'vi'}
+      />
     </div>
   );
 };

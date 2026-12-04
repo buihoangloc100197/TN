@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  protocol,
   safeStorage,
   shell,
 } from 'electron';
@@ -12,7 +13,21 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { Readable } from 'stream';
 import { promisify } from 'util';
+
+// Đăng ký giao thức stream video cục bộ zoren-media:// hỗ trợ tua nhanh (Range 206)
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'zoren-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
 
 const execFileAsync = promisify(execFile);
 
@@ -423,6 +438,66 @@ if (!gotSingleInstanceLock) {
   }
 
   app.whenReady().then(() => {
+    // Giao thức phát video thành phẩm cục bộ (hỗ trợ Range 206 cho tua video mượt mà)
+    protocol.handle('zoren-media', (request) => {
+      try {
+        const parsedUrl = new URL(request.url);
+        const filePath = parsedUrl.searchParams.get('path') || '';
+        if (!filePath || !fs.existsSync(filePath)) {
+          return new Response('File not found', { status: 404 });
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        if (!['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'].includes(ext)) {
+          return new Response('Unsupported media type', { status: 403 });
+        }
+
+        const stat = fs.statSync(filePath);
+        const fileSize = stat.size;
+        const mimeType =
+          ext === '.webm'
+            ? 'video/webm'
+            : ext === '.mov'
+              ? 'video/quicktime'
+              : 'video/mp4';
+
+        const rangeHeader = request.headers.get('range');
+        if (rangeHeader) {
+          const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+          if (match) {
+            const start = Math.min(fileSize - 1, parseInt(match[1], 10));
+            const end = match[2]
+              ? Math.min(fileSize - 1, parseInt(match[2], 10))
+              : Math.min(fileSize - 1, start + 4 * 1024 * 1024 - 1);
+            const chunkSize = end - start + 1;
+            const nodeStream = fs.createReadStream(filePath, { start, end });
+            const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+            return new Response(webStream, {
+              status: 206,
+              headers: {
+                'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+                'Accept-Ranges': 'bytes',
+                'Content-Length': String(chunkSize),
+                'Content-Type': mimeType,
+              },
+            });
+          }
+        }
+
+        const nodeStream = fs.createReadStream(filePath);
+        const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+        return new Response(webStream, {
+          status: 200,
+          headers: {
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(fileSize),
+            'Content-Type': mimeType,
+          },
+        });
+      } catch {
+        return new Response('Stream error', { status: 500 });
+      }
+    });
+
     createWindow();
     setupAutoUpdater();
 

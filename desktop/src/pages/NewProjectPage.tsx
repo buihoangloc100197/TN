@@ -1186,45 +1186,67 @@ export const NewProjectPage: React.FC<{
         );
       })()}
 
-      {/* BƯỚC 4: HOÀN TẤT & MỞ THƯ MỤC LƯU */}
+      {/* BƯỚC 4: HOÀN TẤT, XEM TRƯỚC VIDEO & ĐĂNG TIKTOK */}
       {step === 3 && (
         <Card className="zoren-card">
-          <Result
-            status="success"
-            title="Xuất bản video chuyển ngữ thành công!"
-            subTitle={`Thành phẩm MP4 và phụ đề .SRT của dự án "${projectTitle}" đã được lưu trực tiếp vào máy tính của bạn: ${outputFilePath || exportDir}`}
-            extra={[
-              <Button
-                key="tiktok"
-                type="primary"
-                size="large"
-                icon={<CloudUploadOutlined />}
-                onClick={() => setTiktokModalOpen(true)}
-              >
-                Đăng lên TikTok
-              </Button>,
-              <Button
-                key="open"
-                size="large"
-                icon={<FolderOpenOutlined />}
-                onClick={handleOpenExportFolder}
-              >
-                Mở thư mục chứa file
-              </Button>,
-              <Button
-                key="new"
-                size="large"
-                onClick={() => {
-                  setSelectedFile(null);
-                  setProjectTitle('');
-                  setProgress(0);
-                  setStep(0);
-                }}
-              >
-                Tạo dự án mới
-              </Button>,
-            ]}
-          />
+          <div className="max-w-4xl mx-auto space-y-6 py-2">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-2 text-emerald-400 text-xs font-semibold uppercase tracking-wider mb-1">
+                  <CheckCircleOutlined />
+                  <span>Xuất bản video chuyển ngữ thành công</span>
+                </div>
+                <Title level={4} className="!text-white !mb-1 break-words">
+                  {projectTitle}
+                </Title>
+                <Text type="secondary" className="text-xs font-mono break-all">
+                  {outputFilePath || exportDir}
+                </Text>
+              </div>
+
+              <Space wrap>
+                <Button
+                  type="primary"
+                  size="large"
+                  icon={<CloudUploadOutlined />}
+                  onClick={() => setTiktokModalOpen(true)}
+                >
+                  Đăng lên TikTok
+                </Button>
+                <Button
+                  size="large"
+                  icon={<FolderOpenOutlined />}
+                  onClick={handleOpenExportFolder}
+                >
+                  Mở tệp trong thư mục
+                </Button>
+                <Button
+                  size="large"
+                  onClick={() => {
+                    setSelectedFile(null);
+                    setProjectTitle('');
+                    setProgress(0);
+                    setStep(0);
+                  }}
+                >
+                  Tạo dự án mới
+                </Button>
+              </Space>
+            </div>
+
+            {outputFilePath && (
+              <div className="rounded-2xl overflow-hidden bg-black border border-slate-700/80 shadow-2xl">
+                <video
+                  key={outputFilePath}
+                  src={`zoren-media://local?path=${encodeURIComponent(outputFilePath)}`}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="w-full max-h-[460px] mx-auto bg-black"
+                />
+              </div>
+            )}
+          </div>
         </Card>
       )}
 
