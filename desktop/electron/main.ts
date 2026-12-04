@@ -341,10 +341,13 @@ function setupAutoUpdater(): void {
     });
   });
 
-  // Tự động kiểm tra bản mới sau 4 giây kể từ khi mở App
+  // Tự động kiểm tra bản mới sau 4 giây kể từ khi mở App và lặp lại mỗi 15 phút khi đang mở
   setTimeout(() => {
     autoUpdater.checkForUpdates().catch(() => {});
   }, 4000);
+  setInterval(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 15 * 60 * 1000);
 }
 
 ipcMain.handle('zoren:check-updates', async () => {

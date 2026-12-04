@@ -410,6 +410,39 @@ export class DesktopController {
       [minutesToDeduct, userId]
     );
 
+    // Đồng bộ dự án video Desktop vào bảng dbo.du_an_video để Admin & Web Portal cùng theo dõi
+    const safeTitle = String(body?.title || `Desktop Video ${job.jobId}`).slice(0, 240);
+    const durationSec = Math.max(
+      60,
+      Number(body?.durationSec || minutesToDeduct * 60)
+    );
+    const srcLang = String(body?.sourceLang || 'auto').slice(0, 32);
+    const tgtLang = String(body?.targetLang || 'vi').slice(0, 32);
+    try {
+      await this.spExecutor.executeSp(
+        `INSERT INTO dbo.du_an_video (
+           ma_nguoi_dung,
+           tieu_de_video,
+           thoi_luong_giay,
+           dinh_dang_tep,
+           ngon_ngu_nguon,
+           ngon_ngu_dich,
+           trang_thai_xu_ly,
+           giai_doan_hien_tai,
+           phan_tram_tien_do,
+           ngay_tao,
+           ngay_cap_nhat
+         ) VALUES (
+           @0, @1, @2, N'MP4', @3, @4, N'HOAN_TAT', N'XUAT_DESKTOP_HOAN_TAT', 100, GETUTCDATE(), GETUTCDATE()
+         )`,
+        [userId, safeTitle, durationSec, srcLang, tgtLang]
+      );
+    } catch (syncErr: any) {
+      this.logger.warn(
+        `Could not insert desktop video into dbo.du_an_video: ${syncErr?.message || syncErr}`
+      );
+    }
+
     this.committedJobIds.add(job.jobId);
     if (this.committedJobIds.size > 5000) {
       this.committedJobIds.clear();

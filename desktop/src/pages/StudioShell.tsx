@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  App as AntdApp,
   Avatar,
   Button,
   Dropdown,
@@ -7,10 +8,12 @@ import {
   Menu,
   Space,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import {
   AppstoreOutlined,
+  CloudDownloadOutlined,
   FolderOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
@@ -32,9 +35,35 @@ const { Sider, Header, Content } = Layout;
 const { Text } = Typography;
 
 export const StudioShell: React.FC = () => {
+  const { message } = AntdApp.useApp();
   const { user, clearSession, refreshProfile } = useAuthStore();
   const [collapsed, setCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [appVersion, setAppVersion] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    window.zorenDesktop?.getAppInfo().then((info) => {
+      if (info?.version) setAppVersion(info.version);
+    }).catch(() => {});
+  }, []);
+
+  const handleManualCheckUpdate = async () => {
+    if (!window.zorenDesktop?.checkForUpdates) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await window.zorenDesktop.checkForUpdates();
+      if (res?.status === 'dev-mode') {
+        message.info('Đang chạy ở chế độ phát triển.');
+      } else if (res?.status === 'error') {
+        message.warning(res.message || 'Không thể kiểm tra bản cập nhật.');
+      } else {
+        message.info('Đang kiểm tra phiên bản mới từ máy chủ...');
+      }
+    } finally {
+      setTimeout(() => setCheckingUpdate(false), 1500);
+    }
+  };
 
   // Tự động đồng bộ số dư phút mới nhất khi chuyển tab hoặc quay lại cửa sổ ứng dụng
   useEffect(() => {
@@ -103,7 +132,20 @@ export const StudioShell: React.FC = () => {
             className="text-slate-300"
           />
 
-          <Space size={16}>
+          <Space size={12}>
+            <Tooltip title="Kiểm tra & tải bản cập nhật mới ngay">
+              <Button
+                size="small"
+                type="text"
+                icon={<CloudDownloadOutlined />}
+                loading={checkingUpdate}
+                onClick={handleManualCheckUpdate}
+                className="text-slate-400 hover:!text-cyan-300 text-xs"
+              >
+                {appVersion ? `v${appVersion}` : 'Cập nhật'}
+              </Button>
+            </Tooltip>
+
             <Tag
               color="green"
               className="cursor-pointer px-3 py-1 text-xs font-semibold m-0"

@@ -479,6 +479,9 @@ export const NewProjectPage: React.FC<{
         jobToken,
         actualMinutes: aiData.actualMinutes || estimatedMinutes,
         title: projectTitle || selectedFile.name,
+        sourceLang: aiData.detectedLang || sourceLang,
+        targetLang,
+        durationSec: aiData.actualDurationSec || durationSec,
       });
       updateSubStep('5.1', {
         status: 'done',
