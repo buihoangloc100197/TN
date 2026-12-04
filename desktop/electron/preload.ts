@@ -87,6 +87,35 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     return () => ipcRenderer.removeListener('zoren:process-progress', handler);
   },
 
+  statFile: (
+    filePath: string
+  ): Promise<{ exists: boolean; sizeBytes: number }> =>
+    ipcRenderer.invoke('zoren:stat-file', filePath),
+
+  uploadFileToTiktok: (args: {
+    filePath: string;
+    uploadUrl: string;
+    chunkSize: number;
+    totalChunkCount: number;
+  }): Promise<{ uploaded: boolean; totalBytes: number }> =>
+    ipcRenderer.invoke('zoren:upload-tiktok', args),
+
+  onTiktokUploadProgress: (
+    callback: (payload: {
+      percent: number;
+      uploadedBytes: number;
+      totalBytes: number;
+      chunkIndex: number;
+      totalChunks: number;
+    }) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: any) =>
+      callback(payload);
+    ipcRenderer.on('zoren:tiktok-upload-progress', handler);
+    return () =>
+      ipcRenderer.removeListener('zoren:tiktok-upload-progress', handler);
+  },
+
   checkForUpdates: (): Promise<{ status: string; message?: string }> =>
     ipcRenderer.invoke('zoren:check-updates'),
 

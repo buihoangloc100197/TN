@@ -31,10 +31,26 @@ export const App: React.FC = () => {
     const cleanups: Array<() => void> = [];
 
     if (window.zorenDesktop) {
-      // 1. Nhận Google OAuth Deep Link: zoren://auth-callback?code=...
+      // 1. Nhận Deep Link: Google OAuth (zoren://auth-callback) & TikTok OAuth (zoren://tiktok-callback)
       const unsubDeepLink = window.zorenDesktop.onDeepLink(async (rawUrl) => {
         try {
           const parsed = new URL(rawUrl);
+
+          if (parsed.hostname === 'tiktok-callback') {
+            const status = parsed.searchParams.get('status');
+            const channelName = parsed.searchParams.get('name');
+            const errMsg = parsed.searchParams.get('message');
+            if (status === 'ok') {
+              message.success(
+                `Đã kết nối kênh TikTok${channelName ? ` "${channelName}"` : ''} thành công!`
+              );
+              window.dispatchEvent(new Event('zoren:tiktok-connected'));
+            } else {
+              message.error(errMsg || 'Kết nối kênh TikTok chưa thành công.');
+            }
+            return;
+          }
+
           const code = parsed.searchParams.get('code');
           if (!code) return;
           const res = await apiClient.post('/auth/google/desktop-exchange', {
@@ -50,7 +66,7 @@ export const App: React.FC = () => {
         } catch (err: any) {
           message.error(
             err?.response?.data?.message ||
-              'Không thể hoàn tất đăng nhập Google. Vui lòng thử lại.'
+              'Không thể hoàn tất xác thực. Vui lòng thử lại.'
           );
         }
       });

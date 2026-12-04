@@ -623,3 +623,87 @@ ipcMain.handle(
     };
   }
 );
+
+ipcMain.handle('zoren:stat-file', (_event, filePath: string) => {
+  try {
+    const clean = String(filePath || '').trim();
+    if (!clean || !fs.existsSync(clean)) {
+      return { exists: false, sizeBytes: 0 };
+    }
+    const stat = fs.statSync(clean);
+    return { exists: stat.isFile(), sizeBytes: stat.size };
+  } catch {
+    return { exists: false, sizeBytes: 0 };
+  }
+});
+
+ipcMain.handle(
+  'zoren:upload-tiktok',
+  async (
+    _event,
+    args: {
+      filePath: string;
+      uploadUrl: string;
+      chunkSize: number;
+      totalChunkCount: number;
+    }
+  ) => {
+    const { filePath, uploadUrl, chunkSize, totalChunkCount } = args;
+    if (!fs.existsSync(filePath)) {
+      throw new Error('Không tìm thấy tệp video MP4 trên máy để tải lên TikTok.');
+    }
+    const stat = fs.statSync(filePath);
+    const totalSize = stat.size;
+    const fd = fs.openSync(filePath, 'r');
+
+    try {
+      const chunks = Math.max(1, Number(totalChunkCount || 1));
+      const safeChunkSize = Math.max(1, Number(chunkSize || totalSize));
+
+      for (let i = 0; i < chunks; i++) {
+        const start = i * safeChunkSize;
+        // Chunk cuối cùng nhận toàn bộ phần byte còn lại (theo chuẩn TikTok FILE_UPLOAD)
+        const isLast = i === chunks - 1;
+        const endExclusive = isLast ? totalSize : Math.min(totalSize, start + safeChunkSize);
+        const len = endExclusive - start;
+        if (len <= 0) break;
+
+        const buffer = Buffer.allocUnsafe(len);
+        fs.readSync(fd, buffer, 0, len, start);
+
+        const contentRange = `bytes ${start}-${endExclusive - 1}/${totalSize}`;
+        const resp = await fetch(uploadUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Content-Length': String(len),
+            'Content-Range': contentRange,
+          },
+          body: new Uint8Array(buffer),
+        });
+
+        if (!resp.ok && resp.status !== 201 && resp.status !== 206) {
+          const text = await resp.text().catch(() => '');
+          throw new Error(
+            `TikTok upload chunk ${i + 1}/${chunks} thất bại (HTTP ${resp.status}): ${text.slice(0, 180)}`
+          );
+        }
+
+        const percent = Math.min(100, Math.round((endExclusive / totalSize) * 100));
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('zoren:tiktok-upload-progress', {
+            percent,
+            uploadedBytes: endExclusive,
+            totalBytes: totalSize,
+            chunkIndex: i + 1,
+            totalChunks: chunks,
+          });
+        }
+      }
+
+      return { uploaded: true, totalBytes: totalSize };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+);

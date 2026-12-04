@@ -21,6 +21,7 @@ import { PaymentsController } from './presentation/controllers/payments.controll
 import { SupportAndMonitoringController } from './presentation/controllers/support-monitoring.controller';
 import { DesktopController } from './presentation/controllers/desktop.controller';
 import { AdminManagementController } from './presentation/controllers/admin-management.controller';
+import { TiktokController } from './presentation/controllers/tiktok.controller';
 
 @Module({
   imports: [
@@ -77,6 +78,7 @@ import { AdminManagementController } from './presentation/controllers/admin-mana
     SupportAndMonitoringController,
     DesktopController,
     AdminManagementController,
+    TiktokController,
   ],
   providers: [
     SpExecutorService,

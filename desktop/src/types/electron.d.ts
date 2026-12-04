@@ -22,6 +22,14 @@ export interface ProcessProgressPayload {
   message: string;
 }
 
+export interface TiktokUploadProgressPayload {
+  percent: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  chunkIndex: number;
+  totalChunks: number;
+}
+
 export interface ZorenDesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
   selectVideoFile: () => Promise<SelectedVideoFile | null>;
@@ -53,6 +61,18 @@ export interface ZorenDesktopBridge {
   onProcessProgress: (
     callback: (payload: ProcessProgressPayload) => void
   ) => () => void;
+  statFile: (
+    filePath: string
+  ) => Promise<{ exists: boolean; sizeBytes: number }>;
+  uploadFileToTiktok: (args: {
+    filePath: string;
+    uploadUrl: string;
+    chunkSize: number;
+    totalChunkCount: number;
+  }) => Promise<{ uploaded: boolean; totalBytes: number }>;
+  onTiktokUploadProgress: (
+    callback: (payload: TiktokUploadProgressPayload) => void
+  ) => () => void;
   checkForUpdates: () => Promise<{ status: string; message?: string }>;
   installUpdateNow: () => Promise<boolean>;
   onUpdateStatus: (
@@ -81,6 +101,7 @@ export interface LocalExportProject {
   title: string;
   sourceFile: string;
   exportDir: string;
+  outputVideoPath?: string;
   sourceLang: string;
   targetLang: string;
   voiceMode: 'dubbing' | 'subtitle_only';

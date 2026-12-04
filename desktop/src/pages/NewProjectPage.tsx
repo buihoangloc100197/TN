@@ -36,6 +36,7 @@ import {
 } from '@ant-design/icons';
 import { apiClient } from '@/lib/api';
 import { useAuthStore } from '@/store/useAuthStore';
+import { TikTokPublishModal } from '@/components/tiktok/TikTokPublishModal';
 import type {
   ProcessProgressPayload,
   SelectedVideoFile,
@@ -138,6 +139,7 @@ export const NewProjectPage: React.FC<{
   const [running, setRunning] = useState(false);
   const [processError, setProcessError] = useState<string | null>(null);
   const [outputFilePath, setOutputFilePath] = useState<string>('');
+  const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
   const [subSteps, setSubSteps] = useState<SubStepItem[]>(createInitialSubSteps);
   const [liveTelemetry, setLiveTelemetry] = useState<ProcessProgressPayload | null>(null);
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
@@ -501,6 +503,7 @@ export const NewProjectPage: React.FC<{
         title: projectTitle || selectedFile.name,
         sourceFile: selectedFile.path,
         exportDir,
+        outputVideoPath: rendered.outputVideoPath,
         sourceLang: aiData.detectedLang || sourceLang,
         targetLang,
         voiceMode: audioMode,
@@ -1101,8 +1104,16 @@ export const NewProjectPage: React.FC<{
             subTitle={`Thành phẩm MP4 và phụ đề .SRT của dự án "${projectTitle}" đã được lưu trực tiếp vào máy tính của bạn: ${outputFilePath || exportDir}`}
             extra={[
               <Button
-                key="open"
+                key="tiktok"
                 type="primary"
+                size="large"
+                icon={<CloudUploadOutlined />}
+                onClick={() => setTiktokModalOpen(true)}
+              >
+                Đăng lên TikTok
+              </Button>,
+              <Button
+                key="open"
                 size="large"
                 icon={<FolderOpenOutlined />}
                 onClick={handleOpenExportFolder}
@@ -1125,6 +1136,13 @@ export const NewProjectPage: React.FC<{
           />
         </Card>
       )}
+
+      <TikTokPublishModal
+        open={tiktokModalOpen}
+        onClose={() => setTiktokModalOpen(false)}
+        videoFilePath={outputFilePath}
+        defaultTitle={projectTitle}
+      />
     </div>
   );
 };
