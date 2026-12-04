@@ -78,6 +78,21 @@ export interface ZorenDesktopBridge {
   deleteProjectFile: (args: {
     videoPath?: string;
   }) => Promise<{ deleted: boolean; error?: string }>;
+  splitVideoForTiktok: (
+    filePath: string,
+    maxPartSec?: number
+  ) => Promise<{
+    totalDurationSec: number;
+    parts: Array<{
+      index: number;
+      total: number;
+      filePath: string;
+      sizeBytes: number;
+      durationSec: number;
+      isTemp: boolean;
+    }>;
+  }>;
+  cleanupTempFiles: (paths: string[]) => Promise<boolean>;
   uploadFileToTiktok: (args: {
     filePath: string;
     uploadUrl: string;

@@ -1270,6 +1270,118 @@ ipcMain.handle(
 );
 
 ipcMain.handle(
+  'zoren:split-video-for-tiktok',
+  async (_event, filePath: string, maxPartSec = 540) => {
+    const cleanPath = String(filePath || '').trim();
+    if (!cleanPath || !fs.existsSync(cleanPath)) {
+      throw new Error('Không tìm thấy tệp video MP4 để chuẩn bị đăng TikTok.');
+    }
+
+    const ffprobeBin = getFfprobePath();
+    const ffmpegBin = getFfmpegPath();
+
+    let totalDurationSec = 60;
+    try {
+      const { stdout } = await execFileAsync(ffprobeBin, [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        cleanPath,
+      ]);
+      totalDurationSec = Math.max(1, Math.round(parseFloat(stdout.trim()) || 60));
+    } catch {
+      totalDurationSec = 60;
+    }
+
+    const safeMax = Math.max(60, Math.min(580, Number(maxPartSec || 540)));
+    if (totalDurationSec <= safeMax) {
+      const stat = fs.statSync(cleanPath);
+      return {
+        totalDurationSec,
+        parts: [
+          {
+            index: 1,
+            total: 1,
+            filePath: cleanPath,
+            sizeBytes: stat.size,
+            durationSec: totalDurationSec,
+            isTemp: false,
+          },
+        ],
+      };
+    }
+
+    const totalParts = Math.ceil(totalDurationSec / safeMax);
+    const parts: Array<{
+      index: number;
+      total: number;
+      filePath: string;
+      sizeBytes: number;
+      durationSec: number;
+      isTemp: boolean;
+    }> = [];
+
+    const batchTag = `${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+    for (let i = 0; i < totalParts; i++) {
+      const startSec = i * safeMax;
+      const partDuration = Math.min(safeMax, totalDurationSec - startSec);
+      if (partDuration <= 1) break;
+
+      const partPath = path.join(
+        os.tmpdir(),
+        `zoren_tiktok_${batchTag}_part${i + 1}.mp4`
+      );
+      await execFileAsync(ffmpegBin, [
+        '-y',
+        '-ss',
+        String(startSec),
+        '-i',
+        cleanPath,
+        '-t',
+        String(partDuration),
+        '-c',
+        'copy',
+        '-avoid_negative_ts',
+        'make_zero',
+        '-movflags',
+        '+faststart',
+        partPath,
+      ]);
+
+      const st = fs.statSync(partPath);
+      parts.push({
+        index: i + 1,
+        total: totalParts,
+        filePath: partPath,
+        sizeBytes: st.size,
+        durationSec: partDuration,
+        isTemp: true,
+      });
+    }
+
+    return {
+      totalDurationSec,
+      parts,
+    };
+  }
+);
+
+ipcMain.handle('zoren:cleanup-temp-files', (_event, paths: string[]) => {
+  if (!Array.isArray(paths)) return true;
+  for (const p of paths) {
+    try {
+      if (p && fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // ignore
+    }
+  }
+  return true;
+});
+
+ipcMain.handle(
   'zoren:upload-tiktok',
   async (
     _event,

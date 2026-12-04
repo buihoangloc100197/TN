@@ -91,6 +91,8 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
   const [uploadPercent, setUploadPercent] = useState(0);
   const [uploadStageText, setUploadStageText] = useState('');
   const [publishedSuccess, setPublishedSuccess] = useState(false);
+  const [publishedPartCount, setPublishedPartCount] = useState(1);
+  const [videoDurationSec, setVideoDurationSec] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadTikTokState = useCallback(async () => {
@@ -152,14 +154,23 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
     if (open) {
       setCaption(buildTrendingCaption(defaultTitle));
       setPublishedSuccess(false);
+      setPublishedPartCount(1);
       setUploading(false);
       setUploadPercent(0);
       setUploadStageText('');
       setErrorMsg(null);
       loadTikTokState();
       handleGenerateAiCaption();
+      if (videoFilePath && window.zorenDesktop?.probeVideo) {
+        window.zorenDesktop
+          .probeVideo(videoFilePath)
+          .then((res) => setVideoDurationSec(Number(res?.durationSec || 0)))
+          .catch(() => setVideoDurationSec(0));
+      } else {
+        setVideoDurationSec(0);
+      }
     }
-  }, [open, defaultTitle, loadTikTokState, handleGenerateAiCaption]);
+  }, [open, defaultTitle, videoFilePath, loadTikTokState, handleGenerateAiCaption]);
 
   useEffect(() => {
     const onConnected = () => {
@@ -217,76 +228,99 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
 
     setErrorMsg(null);
     setUploading(true);
-    setUploadPercent(5);
-    setUploadStageText('Đang kiểm tra tệp video MP4 trên máy...');
+    setUploadPercent(3);
+    setUploadStageText('Đang kiểm tra thời lượng & chuẩn bị tệp video cho TikTok...');
 
+    const tempFilesToClean: string[] = [];
     try {
       const stat = await window.zorenDesktop.statFile(videoFilePath);
       if (!stat.exists || stat.sizeBytes <= 0) {
         throw new Error('Tệp video MP4 không tồn tại hoặc đã bị di chuyển.');
       }
 
-      setUploadPercent(12);
-      setUploadStageText('Đang khởi tạo phiên đăng bài trên TikTok API...');
-      const initRes = await apiClient.post('/tiktok/publish/init', {
-        mode,
-        fileSizeBytes: stat.sizeBytes,
-        title: caption.trim(),
-        privacyLevel,
-        disableComment,
-        disableDuet,
-        disableStitch,
-      });
-
-      const initData = initRes.data?.data;
-      if (!initRes.data?.success || !initData?.uploadUrl || !initData?.publishId) {
-        throw new Error(
-          initRes.data?.message || 'Không nhận được phiên tải lên từ TikTok.'
-        );
+      // Tự động cắt thành các phần <= 9 phút (540s) nếu video dài hơn giới hạn 10 phút của TikTok API
+      const splitRes = await window.zorenDesktop.splitVideoForTiktok(videoFilePath, 540);
+      const parts = splitRes?.parts || [];
+      if (parts.length === 0) {
+        throw new Error('Không thể chuẩn bị tệp video để tải lên TikTok.');
+      }
+      for (const p of parts) {
+        if (p.isTemp) tempFilesToClean.push(p.filePath);
       }
 
-      setUploadPercent(15);
-      setUploadStageText('Đang tải tệp MP4 trực tiếp từ máy bạn lên máy chủ TikTok...');
-      await window.zorenDesktop.uploadFileToTiktok({
-        filePath: videoFilePath,
-        uploadUrl: initData.uploadUrl,
-        chunkSize: initData.chunkSize,
-        totalChunkCount: initData.totalChunkCount,
-      });
+      setPublishedPartCount(parts.length);
 
-      setUploadPercent(90);
-      setUploadStageText('TikTok đã nhận video — đang chờ TikTok xử lý xuất bản...');
+      for (const part of parts) {
+        const partLabel =
+          parts.length > 1 ? `Phần ${part.index}/${part.total}` : 'video';
+        const baseProgress = Math.round(((part.index - 1) / parts.length) * 100);
+        setUploadPercent(Math.max(5, baseProgress + 3));
+        setUploadStageText(
+          `Đang khởi tạo phiên đăng ${partLabel} trên TikTok API...`
+        );
 
-      // Đối soát trạng thái với TikTok (tối đa 12 lần * 2.5s = 30s)
-      let finalOk = false;
-      for (let attempt = 0; attempt < 12; attempt++) {
-        await new Promise((r) => setTimeout(r, 2500));
-        const stRes = await apiClient.post('/tiktok/publish/status', {
-          publishId: initData.publishId,
+        const partCaption =
+          parts.length > 1
+            ? `[Phần ${part.index}/${part.total}] ${caption.trim()}`
+            : caption.trim();
+
+        const initRes = await apiClient.post('/tiktok/publish/init', {
+          mode,
+          fileSizeBytes: part.sizeBytes,
+          title: partCaption,
+          privacyLevel,
+          disableComment,
+          disableDuet,
+          disableStitch,
         });
-        const status = stRes.data?.data?.status;
-        const failReason = stRes.data?.data?.failReason;
 
-        if (status === 'PUBLISH_COMPLETE' || status === 'SEND_TO_USER_INBOX') {
-          finalOk = true;
-          break;
-        }
-        if (status === 'FAILED') {
+        const initData = initRes.data?.data;
+        if (!initRes.data?.success || !initData?.uploadUrl || !initData?.publishId) {
           throw new Error(
-            failReason || 'TikTok báo xử lý video thất bại. Vui lòng thử lại.'
+            initRes.data?.message || `Không nhận được phiên tải lên cho ${partLabel}.`
           );
         }
+
+        setUploadStageText(`Đang tải ${partLabel} trực tiếp từ máy bạn lên TikTok...`);
+        await window.zorenDesktop.uploadFileToTiktok({
+          filePath: part.filePath,
+          uploadUrl: initData.uploadUrl,
+          chunkSize: initData.chunkSize,
+          totalChunkCount: initData.totalChunkCount,
+        });
+
+        setUploadStageText(`TikTok đang kiểm duyệt & hoàn tất ${partLabel}...`);
+        for (let attempt = 0; attempt < 16; attempt++) {
+          await new Promise((r) => setTimeout(r, 2500));
+          const stRes = await apiClient.post('/tiktok/publish/status', {
+            publishId: initData.publishId,
+          });
+          const status = stRes.data?.data?.status;
+          const failReason = stRes.data?.data?.failReason;
+
+          if (status === 'PUBLISH_COMPLETE' || status === 'SEND_TO_USER_INBOX') {
+            break;
+          }
+          if (status === 'FAILED') {
+            throw new Error(
+              failReason || `TikTok báo xử lý ${partLabel} thất bại.`
+            );
+          }
+        }
+
+        const doneProgress = Math.round((part.index / parts.length) * 100);
+        setUploadPercent(Math.min(99, doneProgress));
       }
 
       setUploadPercent(100);
       setUploading(false);
       setPublishedSuccess(true);
       message.success(
-        mode === 'draft'
-          ? 'Đã đẩy video vào Hộp thư Bản nháp TikTok thành công!'
-          : finalOk
-            ? 'Đã đăng video trực tiếp lên kênh TikTok thành công!'
-            : 'TikTok đã nhận video và đang hoàn tất hiển thị trên kênh của bạn!'
+        parts.length > 1
+          ? `Đã tự động cắt và gửi trọn bộ ${parts.length} phần lên TikTok thành công!`
+          : mode === 'draft'
+            ? 'Đã đẩy video vào Hộp thư TikTok (Thông báo hệ thống) thành công!'
+            : 'Đã đăng video trực tiếp lên kênh TikTok thành công!'
       );
     } catch (err: any) {
       setUploading(false);
@@ -295,6 +329,10 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
         err?.message ||
         'Không thể tải video lên TikTok.';
       setErrorMsg(msg);
+    } finally {
+      if (tempFilesToClean.length > 0 && window.zorenDesktop?.cleanupTempFiles) {
+        window.zorenDesktop.cleanupTempFiles(tempFilesToClean).catch(() => {});
+      }
     }
   };
 
@@ -346,14 +384,16 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
           <Result
             status="success"
             title={
-              mode === 'draft'
-                ? 'Đã đẩy video vào Bản nháp TikTok!'
-                : 'Đã đăng video lên kênh TikTok!'
+              publishedPartCount > 1
+                ? `Đã gửi trọn bộ ${publishedPartCount} phần lên TikTok thành công!`
+                : mode === 'draft'
+                  ? 'Đã đẩy video vào Hộp thư TikTok!'
+                  : 'Đã đăng video lên kênh TikTok!'
             }
             subTitle={
               mode === 'draft'
-                ? 'Mở ứng dụng TikTok trên điện thoại → mục Hộp thư / Thông báo để kiểm tra và bấm Đăng.'
-                : `Video đã được gửi trực tiếp lên kênh ${channelName || 'TikTok của bạn'}.`
+                ? 'Mở app TikTok điện thoại → tab Hộp thư (Inbox) → mục Thông báo hệ thống để mở từng phần và bấm Đăng.'
+                : `Video đã được gửi trực tiếp lên kênh ${channelName || 'TikTok của bạn'} (kiểm tra tab Ổ khóa 🔒 nếu chọn Chỉ mình tôi).`
             }
           />
         ) : !configured ? (
@@ -393,6 +433,15 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
                 Sẵn sàng
               </Tag>
             </div>
+
+            {videoDurationSec > 540 && (
+              <Alert
+                type="info"
+                showIcon
+                message={`Tự động chia thành ${Math.ceil(videoDurationSec / 540)} phần (≤ 9 phút/phần)`}
+                description={`Video dài ${Math.floor(videoDurationSec / 60)}:${String(videoDurationSec % 60).padStart(2, '0')} (vượt giới hạn 10 phút của TikTok API). ZOREN Studio sẽ tự cắt siêu tốc không giảm chất lượng, gắn [Phần 1/${Math.ceil(videoDurationSec / 540)}] và đăng lần lượt lên TikTok.`}
+              />
+            )}
 
             {errorMsg && (
               <Alert

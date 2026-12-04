@@ -112,6 +112,24 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
   }): Promise<{ deleted: boolean; error?: string }> =>
     ipcRenderer.invoke('zoren:delete-project-file', args),
 
+  splitVideoForTiktok: (
+    filePath: string,
+    maxPartSec?: number
+  ): Promise<{
+    totalDurationSec: number;
+    parts: Array<{
+      index: number;
+      total: number;
+      filePath: string;
+      sizeBytes: number;
+      durationSec: number;
+      isTemp: boolean;
+    }>;
+  }> => ipcRenderer.invoke('zoren:split-video-for-tiktok', filePath, maxPartSec),
+
+  cleanupTempFiles: (paths: string[]): Promise<boolean> =>
+    ipcRenderer.invoke('zoren:cleanup-temp-files', paths),
+
   uploadFileToTiktok: (args: {
     filePath: string;
     uploadUrl: string;
