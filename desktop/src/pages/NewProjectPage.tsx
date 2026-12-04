@@ -130,6 +130,9 @@ export const NewProjectPage: React.FC<{
   const [audioMode, setAudioMode] = useState<'dubbing' | 'subtitle_only'>(
     'dubbing'
   );
+  const [resolution, setResolution] = useState<'original' | '720p' | '1080p' | '4k'>(
+    'original'
+  );
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [hideOriginalSub, setHideOriginalSub] = useState(true);
   const [exportDir, setExportDir] = useState(defaultExportDir);
@@ -492,6 +495,7 @@ export const NewProjectPage: React.FC<{
         audioMode,
         voiceGender,
         targetLang,
+        resolution,
         durationSec: aiData.actualDurationSec || durationSec,
         segments: aiData.segments || [],
       });
@@ -844,6 +848,23 @@ export const NewProjectPage: React.FC<{
                       <div className="text-xs text-slate-400">Tránh chồng chữ khi video có sub sẵn</div>
                     </div>
                     <Switch checked={hideOriginalSub} onChange={setHideOriginalSub} />
+                  </div>
+
+                  <div className="border-t border-slate-800 pt-3">
+                    <div className="text-sm font-medium text-white mb-1.5">
+                      Độ phân giải xuất bản
+                    </div>
+                    <Select
+                      value={resolution}
+                      onChange={setResolution}
+                      className="w-full"
+                      options={[
+                        { value: 'original', label: 'Giữ nguyên độ phân giải gốc (Nhanh nhất)' },
+                        { value: '720p', label: 'HD 720p (1280×720)' },
+                        { value: '1080p', label: 'Full HD 1080p (1920×1080)' },
+                        { value: '4k', label: '4K Ultra HD (3840×2160)' },
+                      ]}
+                    />
                   </div>
                 </div>
 

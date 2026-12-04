@@ -368,10 +368,10 @@ function getDefaultExportDir(): string {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 1080,
-    minHeight: 700,
+    width: 1320,
+    height: 840,
+    minWidth: 760,
+    minHeight: 560,
     backgroundColor: '#0b0f19',
     title: 'ZOREN Studio',
     autoHideMenuBar: true,
@@ -781,6 +781,7 @@ ipcMain.handle(
       audioMode?: 'dubbing' | 'subtitle_only';
       voiceGender?: 'female' | 'male';
       targetLang?: string;
+      resolution?: 'original' | '720p' | '1080p' | '4k';
       durationSec?: number;
       segments: Array<{
         id: number;
@@ -844,18 +845,27 @@ ipcMain.handle(
         Array.isArray(args.segments) &&
         args.segments.length > 0;
 
-      // Nhích phụ đề Tiếng Việt cao hơn (MarginV=48) để thoát hẳn dòng phụ đề gốc bên dưới
+      // Nhích phụ đề Tiếng Việt cao hơn (MarginV=48) + tùy chọn nâng độ phân giải HD / Full HD / 4K
       const escapedSrt = srtPath
         .replace(/\\/g, '/')
         .replace(/:/g, '\\:')
         .replace(/'/g, "\\'");
-      const subtitleFilter = `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.5,Shadow=1,MarginV=48'`;
+      const resMap: Record<string, string> = {
+        '720p': 'scale=-2:720:flags=lanczos',
+        '1080p': 'scale=-2:1080:flags=lanczos',
+        '4k': 'scale=-2:2160:flags=lanczos',
+      };
+      const scaleFilter = resMap[args.resolution || 'original'] || '';
+      const subFilter = hasSubtitles
+        ? `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.5,Shadow=1,MarginV=48'`
+        : '';
+      const combinedVf = [scaleFilter, subFilter].filter(Boolean).join(',');
 
       // Tỷ lệ hòa trộn âm thanh: 65% giọng lồng tiếng AI (input 1) + 35% âm thanh bản gốc (input 0)
       const audioMixFilter =
         '[0:a]volume=0.35[orig];[1:a]aresample=48000,volume=0.65[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]';
 
-      if (hasDubTrack && hasSubtitles) {
+      if (hasDubTrack && combinedVf) {
         await runFfmpegWithProgress(
           ffmpegBin,
           [
@@ -865,7 +875,7 @@ ipcMain.handle(
             '-i',
             tempDubWavPath,
             '-vf',
-            subtitleFilter,
+            combinedVf,
             '-filter_complex',
             audioMixFilter,
             '-map',
@@ -877,7 +887,7 @@ ipcMain.handle(
             '-preset',
             'veryfast',
             '-crf',
-            '22',
+            '20',
             '-c:a',
             'aac',
             '-b:a',
@@ -917,7 +927,7 @@ ipcMain.handle(
           'render-video',
           totalSec
         );
-      } else if (hasSubtitles) {
+      } else if (combinedVf) {
         await runFfmpegWithProgress(
           ffmpegBin,
           [
@@ -925,13 +935,13 @@ ipcMain.handle(
             '-i',
             args.videoPath,
             '-vf',
-            subtitleFilter,
+            combinedVf,
             '-c:v',
             'libx264',
             '-preset',
             'veryfast',
             '-crf',
-            '22',
+            '20',
             '-c:a',
             'aac',
             '-b:a',
@@ -980,6 +990,52 @@ ipcMain.handle('zoren:stat-file', (_event, filePath: string) => {
     return { exists: false, sizeBytes: 0 };
   }
 });
+
+ipcMain.handle(
+  'zoren:rename-project-file',
+  (_event, args: { oldVideoPath?: string; newTitle: string }) => {
+    try {
+      const oldPath = String(args?.oldVideoPath || '').trim();
+      const safeName = sanitizeFileName(String(args?.newTitle || ''));
+      if (!oldPath || !fs.existsSync(oldPath)) {
+        return { renamed: false, newVideoPath: oldPath };
+      }
+      const dir = path.dirname(oldPath);
+      const ext = path.extname(oldPath) || '.mp4';
+      const newVideoPath = path.join(dir, `${safeName}${ext}`);
+      if (path.resolve(oldPath).toLowerCase() !== path.resolve(newVideoPath).toLowerCase()) {
+        fs.renameSync(oldPath, newVideoPath);
+        const oldSrt = oldPath.replace(/(_zoren)?\.[^.]+$/i, '.srt');
+        const newSrt = path.join(dir, `${safeName}.srt`);
+        if (fs.existsSync(oldSrt) && !fs.existsSync(newSrt)) {
+          fs.renameSync(oldSrt, newSrt);
+        }
+      }
+      return { renamed: true, newVideoPath };
+    } catch (err: any) {
+      return { renamed: false, error: err?.message || 'Không thể đổi tên tệp.' };
+    }
+  }
+);
+
+ipcMain.handle(
+  'zoren:delete-project-file',
+  (_event, args: { videoPath?: string }) => {
+    try {
+      const target = String(args?.videoPath || '').trim();
+      if (target && fs.existsSync(target)) {
+        fs.unlinkSync(target);
+        const srtPath = target.replace(/(_zoren)?\.[^.]+$/i, '.srt');
+        if (fs.existsSync(srtPath)) {
+          fs.unlinkSync(srtPath);
+        }
+      }
+      return { deleted: true };
+    } catch (err: any) {
+      return { deleted: false, error: err?.message || 'Không thể xóa tệp.' };
+    }
+  }
+);
 
 ipcMain.handle(
   'zoren:upload-tiktok',

@@ -19,6 +19,8 @@ interface AuthState {
   clearSession: () => Promise<void>;
   setDefaultExportDir: (dir: string) => void;
   addLocalProject: (project: LocalExportProject) => void;
+  renameLocalProject: (id: string, newTitle: string, newVideoPath?: string) => void;
+  removeLocalProject: (id: string) => void;
 }
 
 function loadLocalProjects(): LocalExportProject[] {
@@ -138,6 +140,34 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
     } catch {
       // ignore storage quota errors
+    }
+    set({ localProjects: next });
+  },
+
+  renameLocalProject: (id, newTitle, newVideoPath) => {
+    const next = get().localProjects.map((p) =>
+      p.id === id
+        ? {
+            ...p,
+            title: newTitle,
+            outputVideoPath: newVideoPath || p.outputVideoPath,
+          }
+        : p
+    );
+    try {
+      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    set({ localProjects: next });
+  },
+
+  removeLocalProject: (id) => {
+    const next = get().localProjects.filter((p) => p.id !== id);
+    try {
+      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
     }
     set({ localProjects: next });
   },

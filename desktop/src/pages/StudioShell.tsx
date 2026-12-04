@@ -133,9 +133,12 @@ export const StudioShell: React.FC = () => {
         collapsible
         collapsed={collapsed}
         onCollapse={setCollapsed}
+        breakpoint="lg"
+        onBreakpoint={(broken) => setCollapsed(broken)}
         trigger={null}
-        width={240}
-        className="border-r border-slate-800/80"
+        width={232}
+        collapsedWidth={68}
+        className="border-r border-slate-800/80 shrink-0"
       >
         <div className="h-16 flex items-center gap-2.5 px-5 border-b border-slate-800/80">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500 flex items-center justify-center shrink-0">
@@ -158,8 +161,8 @@ export const StudioShell: React.FC = () => {
         />
       </Sider>
 
-      <Layout>
-        <Header className="!px-5 border-b border-slate-800/80 flex items-center justify-between">
+      <Layout className="min-w-0">
+        <Header className="!px-4 sm:!px-6 border-b border-slate-800/80 flex items-center justify-between gap-2">
           <Button
             type="text"
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
@@ -226,8 +229,8 @@ export const StudioShell: React.FC = () => {
           </Space>
         </Header>
 
-        <Content className="p-6 overflow-y-auto">
-          <div className="max-w-6xl mx-auto">
+        <Content className="p-4 sm:p-6 overflow-y-auto overflow-x-hidden">
+          <div className="w-full max-w-[1440px] mx-auto">
             {activeTab === 'dashboard' && (
               <DashboardPage onNavigate={setActiveTab} />
             )}

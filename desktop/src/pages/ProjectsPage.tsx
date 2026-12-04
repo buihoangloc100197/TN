@@ -3,6 +3,7 @@ import {
   App as AntdApp,
   Button,
   Card,
+  Checkbox,
   Empty,
   Input,
   Modal,
@@ -13,6 +14,8 @@ import {
 } from 'antd';
 import {
   CloudUploadOutlined,
+  DeleteOutlined,
+  EditOutlined,
   FolderOpenOutlined,
   PlayCircleOutlined,
   PlusCircleOutlined,
@@ -28,7 +31,7 @@ export const ProjectsPage: React.FC<{
   onNavigate: (tab: string) => void;
 }> = ({ onNavigate }) => {
   const { message } = AntdApp.useApp();
-  const localProjects = useAuthStore((s) => s.localProjects);
+  const { localProjects, renameLocalProject, removeLocalProject } = useAuthStore();
   const [keyword, setKeyword] = useState('');
   const [previewVideo, setPreviewVideo] = useState<{
     title: string;
@@ -40,6 +43,10 @@ export const ProjectsPage: React.FC<{
     videoPath: string;
     targetLang: string;
   } | null>(null);
+  const [renamingProject, setRenamingProject] = useState<LocalExportProject | null>(null);
+  const [renameInput, setRenameInput] = useState('');
+  const [deletingProject, setDeletingProject] = useState<LocalExportProject | null>(null);
+  const [deleteDiskFile, setDeleteDiskFile] = useState(false);
 
   const resolveProjectVideoPath = async (
     p: LocalExportProject
@@ -97,6 +104,43 @@ export const ProjectsPage: React.FC<{
     });
   };
 
+  const handleConfirmRename = async () => {
+    if (!renamingProject) return;
+    const clean = renameInput.trim();
+    if (!clean) {
+      message.warning('Vui lòng nhập tên video mới.');
+      return;
+    }
+    const oldPath = await resolveProjectVideoPath(renamingProject);
+    let nextPath = oldPath || renamingProject.outputVideoPath;
+    if (oldPath && window.zorenDesktop?.renameProjectFile) {
+      const res = await window.zorenDesktop.renameProjectFile({
+        oldVideoPath: oldPath,
+        newTitle: clean,
+      });
+      if (res?.renamed && res.newVideoPath) {
+        nextPath = res.newVideoPath;
+      }
+    }
+    renameLocalProject(renamingProject.id, clean, nextPath);
+    setRenamingProject(null);
+    message.success('Đã đổi tên video thành công!');
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingProject) return;
+    if (deleteDiskFile && window.zorenDesktop?.deleteProjectFile) {
+      const targetPath = await resolveProjectVideoPath(deletingProject);
+      if (targetPath) {
+        await window.zorenDesktop.deleteProjectFile({ videoPath: targetPath });
+      }
+    }
+    removeLocalProject(deletingProject.id);
+    setDeletingProject(null);
+    setDeleteDiskFile(false);
+    message.success('Đã xóa dự án video.');
+  };
+
   const filtered = useMemo(() => {
     const q = keyword.trim().toLowerCase();
     if (!q) return localProjects;
@@ -152,13 +196,19 @@ export const ProjectsPage: React.FC<{
           <Table<LocalExportProject>
             rowKey="id"
             dataSource={filtered}
+            scroll={{ x: 'max-content' }}
             pagination={{ pageSize: 8 }}
             columns={[
               {
                 title: 'Tên dự án',
                 dataIndex: 'title',
                 key: 'title',
-                render: (t) => <Text strong>{t}</Text>,
+                width: 280,
+                render: (t) => (
+                  <Text strong className="block max-w-[260px] break-words">
+                    {t}
+                  </Text>
+                ),
               },
               {
                 title: 'Chuyển ngữ',
@@ -192,7 +242,7 @@ export const ProjectsPage: React.FC<{
                 title: 'Thao tác',
                 key: 'action',
                 render: (_, r) => (
-                  <Space size={6}>
+                  <Space size={6} wrap>
                     <Button
                       size="small"
                       type="primary"
@@ -211,10 +261,31 @@ export const ProjectsPage: React.FC<{
                     </Button>
                     <Button
                       size="small"
+                      icon={<EditOutlined />}
+                      onClick={() => {
+                        setRenamingProject(r);
+                        setRenameInput(r.title);
+                      }}
+                    >
+                      Sửa tên
+                    </Button>
+                    <Button
+                      size="small"
                       icon={<FolderOpenOutlined />}
                       onClick={() => handleOpenFolder(r.outputVideoPath || r.exportDir)}
                     >
-                      Mở thư mục
+                      Thư mục
+                    </Button>
+                    <Button
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      onClick={() => {
+                        setDeletingProject(r);
+                        setDeleteDiskFile(false);
+                      }}
+                    >
+                      Xóa
                     </Button>
                   </Space>
                 ),
@@ -268,6 +339,55 @@ export const ProjectsPage: React.FC<{
         defaultTitle={tiktokTarget?.title || ''}
         targetLang={tiktokTarget?.targetLang || 'vi'}
       />
+
+      <Modal
+        open={Boolean(renamingProject)}
+        onCancel={() => setRenamingProject(null)}
+        onOk={handleConfirmRename}
+        okText="Lưu tên mới"
+        cancelText="Hủy"
+        title="Sửa tên video"
+        centered
+      >
+        <div className="space-y-2 py-2">
+          <Text type="secondary" className="text-xs block">
+            Đổi cả tên hiển thị trong ứng dụng và tên tệp .mp4 / .srt trên máy tính.
+          </Text>
+          <Input
+            value={renameInput}
+            onChange={(e) => setRenameInput(e.target.value)}
+            onPressEnter={handleConfirmRename}
+            placeholder="Nhập tên video mới..."
+            autoFocus
+          />
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(deletingProject)}
+        onCancel={() => setDeletingProject(null)}
+        onOk={handleConfirmDelete}
+        okText="Xóa video"
+        okButtonProps={{ danger: true }}
+        cancelText="Hủy"
+        title="Xác nhận xóa video"
+        centered
+      >
+        <div className="space-y-3 py-2">
+          <p className="text-slate-300 text-sm m-0">
+            Bạn có chắc muốn xóa dự án{' '}
+            <strong className="text-white">{deletingProject?.title}</strong> khỏi danh sách?
+          </p>
+          <Checkbox
+            checked={deleteDiskFile}
+            onChange={(e) => setDeleteDiskFile(e.target.checked)}
+          >
+            <span className="text-xs text-rose-300">
+              Xóa luôn tệp .mp4 và .srt trên ổ cứng máy tính
+            </span>
+          </Checkbox>
+        </div>
+      </Modal>
     </div>
   );
 };

@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     audioMode?: 'dubbing' | 'subtitle_only';
     voiceGender?: 'female' | 'male';
     targetLang?: string;
+    resolution?: 'original' | '720p' | '1080p' | '4k';
     durationSec?: number;
     segments: Array<{
       id: number;
@@ -94,6 +95,17 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     filePath: string
   ): Promise<{ exists: boolean; sizeBytes: number }> =>
     ipcRenderer.invoke('zoren:stat-file', filePath),
+
+  renameProjectFile: (args: {
+    oldVideoPath?: string;
+    newTitle: string;
+  }): Promise<{ renamed: boolean; newVideoPath?: string; error?: string }> =>
+    ipcRenderer.invoke('zoren:rename-project-file', args),
+
+  deleteProjectFile: (args: {
+    videoPath?: string;
+  }): Promise<{ deleted: boolean; error?: string }> =>
+    ipcRenderer.invoke('zoren:delete-project-file', args),
 
   uploadFileToTiktok: (args: {
     filePath: string;
