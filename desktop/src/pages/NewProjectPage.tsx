@@ -27,17 +27,20 @@ import {
   CloseCircleOutlined,
   CloudUploadOutlined,
   CodeOutlined,
+  FolderAddOutlined,
   FolderOpenOutlined,
   LoadingOutlined,
   PlayCircleOutlined,
   SoundOutlined,
   StopOutlined,
+  VideoCameraOutlined,
   WalletOutlined,
 } from '@ant-design/icons';
 import { apiClient } from '@/lib/api';
 import { useAuthStore } from '@/store/useAuthStore';
 import { TikTokPublishModal } from '@/components/tiktok/TikTokPublishModal';
 import { ZorenVideoPlayer } from '@/components/video/ZorenVideoPlayer';
+import { BatchFolderPage } from '@/pages/BatchFolderPage';
 import type {
   ProcessProgressPayload,
   SelectedVideoFile,
@@ -118,6 +121,7 @@ export const NewProjectPage: React.FC<{
   const { user, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
     useAuthStore();
 
+  const [inputMode, setInputMode] = useState<'single' | 'folder'>('single');
   const [step, setStep] = useState(0);
   const [selectedFile, setSelectedFile] = useState<SelectedVideoFile | null>(
     null
@@ -612,17 +616,66 @@ export const NewProjectPage: React.FC<{
         </Tag>
       </div>
 
-      <Card className="zoren-card">
-        <Steps
-          current={step}
-          items={[
-            { title: 'Chọn video' },
-            { title: 'Cấu hình chuyển ngữ' },
-            { title: 'Đang xử lý' },
-            { title: 'Hoàn tất & Lưu file' },
-          ]}
-        />
-      </Card>
+      {/* Chọn chế độ nguồn: Video lẻ hoặc Tệp/Thư mục nhiều video */}
+      {step === 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => setInputMode('single')}
+            className={`text-left p-4 rounded-2xl border transition-all flex items-center gap-3.5 ${
+              inputMode === 'single'
+                ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-lg shadow-cyan-500/10'
+                : 'bg-[#101626] border-slate-800 text-slate-400 hover:border-slate-600'
+            }`}
+          >
+            <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center shrink-0">
+              <VideoCameraOutlined className="text-lg text-cyan-400" />
+            </div>
+            <div>
+              <div className="font-semibold text-sm">Video (Từng video)</div>
+              <div className="text-xs text-slate-400 mt-0.5">
+                Chọn 1 tệp video lẻ để cấu hình &amp; xử lý chi tiết
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setInputMode('folder')}
+            className={`text-left p-4 rounded-2xl border transition-all flex items-center gap-3.5 ${
+              inputMode === 'folder'
+                ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-lg shadow-cyan-500/10'
+                : 'bg-[#101626] border-slate-800 text-slate-400 hover:border-slate-600'
+            }`}
+          >
+            <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center shrink-0">
+              <FolderAddOutlined className="text-lg text-indigo-300" />
+            </div>
+            <div>
+              <div className="font-semibold text-sm">Tệp / Thư mục (Nhiều video)</div>
+              <div className="text-xs text-slate-400 mt-0.5">
+                Chọn 1 thư mục chứa nhiều phim — bấm 1 lần tự xử lý lần lượt theo thứ tự
+              </div>
+            </div>
+          </button>
+        </div>
+      )}
+
+      {inputMode === 'folder' && step === 0 ? (
+        <BatchFolderPage onNavigate={onNavigate} embedded />
+      ) : (
+        <>
+          <Card className="zoren-card">
+            <Steps
+              current={step}
+              items={[
+                { title: 'Chọn video' },
+                { title: 'Cấu hình chuyển ngữ' },
+                { title: 'Đang xử lý' },
+                { title: 'Hoàn tất & Lưu file' },
+              ]}
+            />
+          </Card>
 
       {/* BƯỚC 1: CHỌN VIDEO */}
       {step === 0 && (
@@ -1281,6 +1334,8 @@ export const NewProjectPage: React.FC<{
         transcriptSample={translatedSample}
         targetLang={targetLang}
       />
+        </>
+      )}
     </div>
   );
 };

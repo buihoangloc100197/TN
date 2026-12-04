@@ -14,7 +14,6 @@ import {
 import {
   AppstoreOutlined,
   CloudDownloadOutlined,
-  FolderAddOutlined,
   FolderOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
@@ -28,7 +27,6 @@ import {
 import { useAuthStore } from '@/store/useAuthStore';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { NewProjectPage } from '@/pages/NewProjectPage';
-import { BatchFolderPage } from '@/pages/BatchFolderPage';
 import { ProjectsPage } from '@/pages/ProjectsPage';
 import { BillingPage } from '@/pages/BillingPage';
 import { AccountPage } from '@/pages/AccountPage';
@@ -138,11 +136,6 @@ export const StudioShell: React.FC = () => {
       key: 'new-project',
       icon: <PlusCircleOutlined />,
       label: 'Tạo dự án mới',
-    },
-    {
-      key: 'batch-folder',
-      icon: <FolderAddOutlined />,
-      label: 'Thư mục phim',
     },
     { key: 'projects', icon: <FolderOutlined />, label: 'Dự án của tôi' },
     { key: 'billing', icon: <WalletOutlined />, label: 'Nạp phút & Gói cước' },
@@ -258,9 +251,6 @@ export const StudioShell: React.FC = () => {
             )}
             {activeTab === 'new-project' && (
               <NewProjectPage onNavigate={setActiveTab} />
-            )}
-            {activeTab === 'batch-folder' && (
-              <BatchFolderPage onNavigate={setActiveTab} />
             )}
             {activeTab === 'projects' && (
               <ProjectsPage onNavigate={setActiveTab} />

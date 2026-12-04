@@ -73,7 +73,8 @@ function formatClock(sec: number): string {
 
 export const BatchFolderPage: React.FC<{
   onNavigate: (tab: string) => void;
-}> = ({ onNavigate }) => {
+  embedded?: boolean;
+}> = ({ onNavigate, embedded = false }) => {
   const { message } = AntdApp.useApp();
   const { user, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
     useAuthStore();
@@ -378,30 +379,50 @@ export const BatchFolderPage: React.FC<{
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <Title level={4} className="!text-white !mb-0.5">
-            Thư mục phim (Xử lý hàng loạt)
-          </Title>
-          <Text type="secondary" className="text-xs">
-            Chọn 1 thư mục chứa nhiều tập phim — xem trước tổng số tập, sửa tiêu đề từng tập và tự động xử lý lần lượt, hoàn thành tập nào cập nhật ngay tập đó.
-          </Text>
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <Title level={4} className="!text-white !mb-0.5">
+              Thư mục phim (Xử lý hàng loạt)
+            </Title>
+            <Text type="secondary" className="text-xs">
+              Chọn 1 thư mục chứa nhiều tập phim — xem trước tổng số tập, sửa tiêu đề từng tập và tự động xử lý lần lượt, hoàn thành tập nào cập nhật ngay tập đó.
+            </Text>
+          </div>
+          <Space wrap>
+            <Tag color={hasEnoughMinutes ? 'green' : 'red'} className="px-3 py-1 m-0">
+              Số dư: {remainingMinutes} phút
+            </Tag>
+            <Button
+              type="primary"
+              icon={<FolderAddOutlined />}
+              loading={scanning}
+              disabled={running}
+              onClick={handlePickFolder}
+            >
+              {folderPath ? 'Chọn thư mục khác' : 'Chọn thư mục chứa phim'}
+            </Button>
+          </Space>
         </div>
-        <Space wrap>
-          <Tag color={hasEnoughMinutes ? 'green' : 'red'} className="px-3 py-1 m-0">
-            Số dư: {remainingMinutes} phút
-          </Tag>
+      )}
+
+      {embedded && folderPath && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Text type="secondary" className="text-xs">
+            Quét toàn bộ video trong thư mục và tự động xử lý lần lượt theo thứ tự chỉ với 1 lần bấm.
+          </Text>
           <Button
             type="primary"
+            ghost
             icon={<FolderAddOutlined />}
             loading={scanning}
             disabled={running}
             onClick={handlePickFolder}
           >
-            {folderPath ? 'Chọn thư mục khác' : 'Chọn thư mục chứa phim'}
+            Chọn thư mục khác
           </Button>
-        </Space>
-      </div>
+        </div>
+      )}
 
       {/* Khu vực cấu hình chung khi đã chọn thư mục */}
       {items.length > 0 && (
