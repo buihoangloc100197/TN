@@ -509,21 +509,38 @@ export class DesktopController {
     }
 
     const targetName = LANG_NAMES[targetLang] || targetLang;
+    const groqKey = process.env.GROQ_API_KEY?.trim();
+    const configuredGroqModel = process.env.GROQ_CHAT_MODEL?.trim();
+    const groqModels = Array.from(
+      new Set(
+        [
+          // Ưu tiên qwen/qwen3.8-27b & openai/gpt-oss-120b (tránh model cũ llama-3.3-70b-versatile đã ngưng)
+          configuredGroqModel &&
+          configuredGroqModel !== 'llama-3.3-70b-versatile'
+            ? configuredGroqModel
+            : 'qwen/qwen3.8-27b',
+          'qwen/qwen3.8-27b',
+          'openai/gpt-oss-120b',
+          'openai/gpt-oss-20b',
+        ].filter(Boolean)
+      )
+    );
+
     const providers = [
-      process.env.GROQ_API_KEY?.trim()
-        ? {
-            name: 'Groq',
+      ...(groqKey
+        ? groqModels.map((model) => ({
+            name: `Groq(${model})`,
             url: 'https://api.groq.com/openai/v1/chat/completions',
-            key: process.env.GROQ_API_KEY.trim(),
-            model: (process.env.GROQ_CHAT_MODEL || 'llama-3.3-70b-versatile').trim(),
-          }
-        : null,
+            key: groqKey,
+            model,
+          }))
+        : []),
       process.env.OPENROUTER_API_KEY?.trim()
         ? {
             name: 'OpenRouter',
             url: 'https://openrouter.ai/api/v1/chat/completions',
             key: process.env.OPENROUTER_API_KEY.trim(),
-            model: (process.env.OPENROUTER_MODEL || 'deepseek/deepseek-chat-v3-0324:free').trim(),
+            model: (process.env.OPENROUTER_MODEL || 'openrouter/free').trim(),
           }
         : null,
       process.env.SAMBANOVA_API_KEY?.trim()
@@ -531,7 +548,7 @@ export class DesktopController {
             name: 'SambaNova',
             url: 'https://api.sambanova.ai/v1/chat/completions',
             key: process.env.SAMBANOVA_API_KEY.trim(),
-            model: (process.env.SAMBANOVA_MODEL || 'Meta-Llama-3.3-70B-Instruct').trim(),
+            model: (process.env.SAMBANOVA_MODEL || 'gemma-4-31B-it').trim(),
           }
         : null,
     ].filter(Boolean) as Array<{ name: string; url: string; key: string; model: string }>;
@@ -542,8 +559,8 @@ export class DesktopController {
       `Keep translations concise so they fit the spoken timing. ` +
       `Return ONLY a valid JSON array of objects: [{"id": number, "translated": string}]. No markdown or extra text.`;
 
-    // Chia nhỏ thành từng lô 40 câu để video dài hàng trăm câu thoại KHÔNG BAO GIỜ bị cắt cụt max_tokens
-    const BATCH_SIZE = 40;
+    // Chia nhỏ từng lô 25 câu + xoay vòng tự động qua các pool model miễn phí (Groq Qwen -> GPT-OSS-120B -> GPT-OSS-20B -> OpenRouter)
+    const BATCH_SIZE = 25;
     const translatedMap = new Map<number, string>();
     const providersUsed = new Set<string>();
 
