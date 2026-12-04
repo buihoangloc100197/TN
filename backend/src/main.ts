@@ -127,22 +127,29 @@ async function bootstrap() {
     next();
   });
 
-  // Cấu hình CORS nghiêm ngặt theo danh sách domain FRONTEND_ORIGIN + hỗ trợ Electron Desktop App
+  // Cấu hình CORS nghiêm ngặt (Fail-Closed): chỉ chấp nhận domain chính thức & Electron Desktop App
+  const defaultProdOrigins = [
+    'https://zoren.lhutech.click',
+    'https://adzoren.lhutech.click',
+  ];
   const configuredOrigins = (process.env.FRONTEND_ORIGIN || '')
     .split(',')
     .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
-  const allowedOrigins = isProd
-    ? configuredOrigins
-    : Array.from(
-        new Set([
-          ...configuredOrigins,
-          'http://localhost:3000',
-          'http://127.0.0.1:3000',
-          'http://localhost:5173',
-          'http://127.0.0.1:5173',
-        ])
-      );
+  const allowedOrigins = Array.from(
+    new Set(
+      isProd
+        ? [...defaultProdOrigins, ...configuredOrigins]
+        : [
+            ...defaultProdOrigins,
+            ...configuredOrigins,
+            'http://localhost:3000',
+            'http://127.0.0.1:3000',
+            'http://localhost:5173',
+            'http://127.0.0.1:5173',
+          ]
+    )
+  );
 
   app.enableCors({
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
@@ -151,10 +158,10 @@ async function bootstrap() {
         return callback(null, true);
       }
       const normalized = origin.replace(/\/+$/, '');
-      if (allowedOrigins.length === 0 || allowedOrigins.includes(normalized)) {
+      if (allowedOrigins.includes(normalized)) {
         return callback(null, true);
       }
-      return callback(new Error(`Origin không được phép bởi CORS: ${origin}`), false);
+      return callback(new Error('Origin không được phép bởi chính sách CORS.'), false);
     },
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     allowedHeaders:
