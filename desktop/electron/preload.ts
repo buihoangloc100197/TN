@@ -55,6 +55,9 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     exportDir: string;
     projectTitle: string;
     burnSubtitles: boolean;
+    audioMode?: 'dubbing' | 'subtitle_only';
+    voiceGender?: 'female' | 'male';
+    targetLang?: string;
     durationSec?: number;
     segments: Array<{
       id: number;
@@ -70,7 +73,7 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
 
   onProcessProgress: (
     callback: (payload: {
-      phase: 'extract-audio' | 'render-video';
+      phase: 'extract-audio' | 'tts-dubbing' | 'render-video';
       percent: number;
       currentTimeSec: number;
       totalDurationSec: number;

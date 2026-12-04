@@ -91,7 +91,8 @@ function createInitialSubSteps(): SubStepItem[] {
     { id: '3.1', stageIndex: 2, label: 'Dịch lời thoại tự nhiên theo ngữ cảnh sang ngôn ngữ đích', status: 'pending' },
     { id: '3.2', stageIndex: 2, label: 'Đồng bộ mốc thời gian & trả về danh sách câu phụ đề', status: 'pending' },
     { id: '4.1', stageIndex: 3, label: 'Ghi tệp phụ đề chuẩn .SRT vào thư mục đích', status: 'pending' },
-    { id: '4.2', stageIndex: 3, label: 'Ghép phụ đề & mã hóa video MP4 (H.264) bằng FFmpeg', status: 'pending' },
+    { id: '4.2', stageIndex: 3, label: 'Tổng hợp giọng lồng tiếng AI qua Cloud Neural API (65% giọng Việt / 35% âm gốc)', status: 'pending' },
+    { id: '4.3', stageIndex: 3, label: 'Hòa trộn âm thanh & ghép phụ đề lên video MP4 (H.264)', status: 'pending' },
     { id: '5.1', stageIndex: 4, label: 'Quyết toán số dư phút chính thức trên máy chủ', status: 'pending' },
     { id: '5.2', stageIndex: 4, label: 'Đồng bộ số dư mới & lưu dự án vào thư viện máy', status: 'pending' },
   ];
@@ -205,11 +206,20 @@ export const NewProjectPage: React.FC<{
           percent: payload.percent,
           detail: payload.message,
         });
-      } else if (payload.phase === 'render-video') {
-        // Chiếm dải 62% -> 94% trên thanh tổng
-        const overall = Math.min(94, Math.round(62 + (payload.percent / 100) * 32));
+      } else if (payload.phase === 'tts-dubbing') {
+        // Chiếm dải 60% -> 76% trên thanh tổng
+        const overall = Math.min(76, Math.round(60 + (payload.percent / 100) * 16));
         setProgress(overall);
         updateSubStep('4.2', {
+          status: payload.percent >= 100 ? 'done' : 'running',
+          percent: payload.percent,
+          detail: payload.message,
+        });
+      } else if (payload.phase === 'render-video') {
+        // Chiếm dải 76% -> 94% trên thanh tổng
+        const overall = Math.min(94, Math.round(76 + (payload.percent / 100) * 18));
+        setProgress(overall);
+        updateSubStep('4.3', {
           status: payload.percent >= 100 ? 'done' : 'running',
           percent: payload.percent,
           detail: payload.message,
@@ -443,10 +453,25 @@ export const NewProjectPage: React.FC<{
         status: 'done',
         detail: `Đã xuất ${segmentCount} câu vào tệp .SRT`,
       });
-      updateSubStep('4.2', {
-        status: 'running',
-        percent: 1,
-        detail: 'Đang khởi tạo bộ mã hóa video FFmpeg...',
+      if (audioMode === 'dubbing') {
+        updateSubStep('4.2', {
+          status: 'running',
+          percent: 1,
+          detail: `Đang gọi Cloud Neural TTS API (${voiceGender === 'male' ? 'Giọng Nam' : 'Giọng Nữ'})...`,
+        });
+      } else {
+        updateSubStep('4.2', {
+          status: 'done',
+          detail: 'Bỏ qua (chế độ Chỉ ghép phụ đề)',
+        });
+      }
+      updateSubStep('4.3', {
+        status: audioMode === 'dubbing' ? 'pending' : 'running',
+        percent: audioMode === 'dubbing' ? undefined : 1,
+        detail:
+          audioMode === 'dubbing'
+            ? 'Chờ hoàn tất giọng lồng tiếng để hòa trộn 65% / 35%...'
+            : 'Đang khởi tạo bộ mã hóa video FFmpeg...',
       });
       setProgress(62);
 
@@ -455,11 +480,15 @@ export const NewProjectPage: React.FC<{
         exportDir,
         projectTitle: projectTitle || selectedFile.name,
         burnSubtitles,
+        audioMode,
+        voiceGender,
+        targetLang,
         durationSec: aiData.actualDurationSec || durationSec,
         segments: aiData.segments || [],
       });
       setOutputFilePath(rendered.outputVideoPath);
-      updateSubStep('4.2', {
+      updateSubStep('4.2', { status: 'done', percent: 100 });
+      updateSubStep('4.3', {
         status: 'done',
         percent: 100,
         detail: `Đã xuất xong: ${rendered.outputVideoPath}`,
@@ -925,11 +954,14 @@ export const NewProjectPage: React.FC<{
                     <span className="text-cyan-300 font-semibold">
                       {liveTelemetry.phase === 'extract-audio'
                         ? '⚡ FFmpeg đang tách âm thanh trực tiếp'
-                        : '🎬 FFmpeg đang mã hóa & ghép phụ đề trực tiếp'}
+                        : liveTelemetry.phase === 'tts-dubbing'
+                          ? '🎙️ Cloud Neural TTS API đang tổng hợp giọng lồng tiếng AI'
+                          : '🎬 FFmpeg đang hòa trộn âm thanh & ghép phụ đề trực tiếp'}
                     </span>
                     <span className="font-mono text-slate-200">
-                      {formatDurationClock(liveTelemetry.currentTimeSec)} /{' '}
-                      {formatDurationClock(liveTelemetry.totalDurationSec)} ({liveTelemetry.percent}%)
+                      {liveTelemetry.phase === 'tts-dubbing'
+                        ? `${liveTelemetry.currentTimeSec} / ${liveTelemetry.totalDurationSec} câu (${liveTelemetry.percent}%)`
+                        : `${formatDurationClock(liveTelemetry.currentTimeSec)} / ${formatDurationClock(liveTelemetry.totalDurationSec)} (${liveTelemetry.percent}%)`}
                     </span>
                   </div>
                   <Progress

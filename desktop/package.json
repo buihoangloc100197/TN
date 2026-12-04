@@ -1,6 +1,6 @@
 {
   "name": "zoren-studio-desktop",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "private": true,
   "description": "ZOREN Studio Desktop — Ứng dụng Chuyển ngữ & Lồng tiếng Video AI",
   "author": "ZOREN Studio",
@@ -22,6 +22,7 @@
     "ffmpeg-static": "^5.3.0",
     "ffprobe-static": "^3.1.0",
     "lucide-react": "^0.454.0",
+    "msedge-tts": "^2.1.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "zustand": "^5.0.1"
@@ -65,7 +66,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "ZOREN-Studio-Setup.${ext}"

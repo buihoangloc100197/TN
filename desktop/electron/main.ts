@@ -8,6 +8,7 @@ import {
 } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { ChildProcess, execFile, spawn } from 'child_process';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -57,7 +58,7 @@ let mainWindow: BrowserWindow | null = null;
 let activeFfmpegProcess: ChildProcess | null = null;
 
 interface FfmpegProgressEvent {
-  phase: 'extract-audio' | 'render-video';
+  phase: 'extract-audio' | 'tts-dubbing' | 'render-video';
   percent: number;
   currentTimeSec: number;
   totalDurationSec: number;
@@ -66,6 +67,155 @@ interface FfmpegProgressEvent {
   speed?: string;
   sizeText?: string;
   message: string;
+}
+
+const CLOUD_TTS_VOICES: Record<string, { female: string; male: string }> = {
+  vi: { female: 'vi-VN-HoaiMyNeural', male: 'vi-VN-NamMinhNeural' },
+  en: { female: 'en-US-AriaNeural', male: 'en-US-GuyNeural' },
+  ja: { female: 'ja-JP-NanamiNeural', male: 'ja-JP-KeitaNeural' },
+  ko: { female: 'ko-KR-SunHiNeural', male: 'ko-KR-InJoonNeural' },
+  zh: { female: 'zh-CN-XiaoxiaoNeural', male: 'zh-CN-YunxiNeural' },
+};
+
+function decodeAudioBufferToPcm24k(
+  ffmpegBin: string,
+  mp3Buffer: Buffer
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      ffmpegBin,
+      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ar', '24000', '-ac', '1', 'pipe:1'],
+      { windowsHide: true }
+    );
+    const chunks: Buffer[] = [];
+    child.stdout.on('data', (c: Buffer) => chunks.push(c));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve(Buffer.concat(chunks));
+      else reject(new Error(`FFmpeg PCM decode exited with ${code}`));
+    });
+    child.stdin.end(mp3Buffer);
+  });
+}
+
+function writeMonoWav24k(filePath: string, floatSamples: Float32Array): void {
+  const sampleRate = 24000;
+  const numSamples = floatSamples.length;
+  const dataSize = numSamples * 2;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16); // PCM chunk size
+  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt16LE(1, 22); // Mono
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28); // Byte rate
+  header.writeUInt16LE(2, 32); // Block align
+  header.writeUInt16LE(16, 34); // Bits per sample
+  header.write('data', 36);
+  header.writeUInt32LE(dataSize, 40);
+
+  const pcm = Buffer.allocUnsafe(dataSize);
+  for (let i = 0; i < numSamples; i++) {
+    const clamped = Math.max(-1, Math.min(1, floatSamples[i]));
+    pcm.writeInt16LE(Math.round(clamped * 32767), i * 2);
+  }
+  fs.writeFileSync(filePath, Buffer.concat([header, pcm]));
+}
+
+async function synthesizeCloudTtsTrack(
+  ffmpegBin: string,
+  segments: Array<{ id: number; start: number; end: number; translatedText: string }>,
+  targetLang: string,
+  voiceGender: 'female' | 'male',
+  totalDurationSec: number,
+  outWavPath: string
+): Promise<number> {
+  const langVoices = CLOUD_TTS_VOICES[targetLang] || CLOUD_TTS_VOICES.vi;
+  const voiceName = voiceGender === 'male' ? langVoices.male : langVoices.female;
+  const validSegments = (segments || []).filter(
+    (s) => s.translatedText && s.translatedText.trim().length > 0
+  );
+  if (validSegments.length === 0) return 0;
+
+  const sampleRate = 24000;
+  const maxEnd = Math.max(
+    totalDurationSec,
+    ...validSegments.map((s) => Number(s.end || 0) + 3)
+  );
+  const timeline = new Float32Array(Math.ceil(maxEnd * sampleRate));
+
+  let completed = 0;
+  let synthesizedCount = 0;
+  const CONCURRENCY = 5;
+
+  for (let i = 0; i < validSegments.length; i += CONCURRENCY) {
+    const batch = validSegments.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (seg) => {
+        const cleanText = seg.translatedText.replace(/\s+/g, ' ').trim();
+        if (!cleanText) return;
+        const tts = new MsEdgeTTS();
+        try {
+          await tts.setMetadata(
+            voiceName,
+            OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+          );
+          const { audioStream } = tts.toStream(cleanText);
+          const mp3Chunks: Buffer[] = [];
+          for await (const chunk of audioStream) {
+            mp3Chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          const mp3Buf = Buffer.concat(mp3Chunks);
+          if (mp3Buf.length > 0) {
+            const pcmBuf = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf);
+            const startSample = Math.max(0, Math.floor(Number(seg.start || 0) * sampleRate));
+            const count = Math.floor(pcmBuf.length / 2);
+            for (let k = 0; k < count; k++) {
+              const idx = startSample + k;
+              if (idx >= timeline.length) break;
+              const sample = pcmBuf.readInt16LE(k * 2) / 32768;
+              // Soft-mix nếu 2 câu sát nhau
+              timeline[idx] = Math.max(-1, Math.min(1, timeline[idx] + sample));
+            }
+            synthesizedCount++;
+          }
+        } catch {
+          // Bỏ qua câu lỗi mạng tạm thời để không làm hỏng toàn bộ video
+        } finally {
+          try {
+            tts.close();
+          } catch {
+            // ignore
+          }
+          completed++;
+        }
+      })
+    );
+
+    const pct = Math.min(99, Math.round((completed / validSegments.length) * 100));
+    sendProcessProgress({
+      phase: 'tts-dubbing',
+      percent: pct,
+      currentTimeSec: completed,
+      totalDurationSec: validSegments.length,
+      message: `Đang gọi Cloud Neural TTS API (${voiceName}): ${completed} / ${validSegments.length} câu (${pct}%)`,
+    });
+  }
+
+  if (synthesizedCount > 0) {
+    writeMonoWav24k(outWavPath, timeline);
+    sendProcessProgress({
+      phase: 'tts-dubbing',
+      percent: 100,
+      currentTimeSec: validSegments.length,
+      totalDurationSec: validSegments.length,
+      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng AI (tỷ lệ 65% giọng Việt / 35% âm gốc)`,
+    });
+  }
+  return synthesizedCount;
 }
 
 function sendProcessProgress(payload: FfmpegProgressEvent): void {
@@ -552,6 +702,9 @@ ipcMain.handle(
       exportDir: string;
       projectTitle: string;
       burnSubtitles: boolean;
+      audioMode?: 'dubbing' | 'subtitle_only';
+      voiceGender?: 'female' | 'male';
+      targetLang?: string;
       durationSec?: number;
       segments: Array<{
         id: number;
@@ -586,45 +739,150 @@ ipcMain.handle(
     fs.writeFileSync(srtPath, srtContent, 'utf-8');
 
     const totalSec = Math.max(1, Number(args.durationSec || 60));
+    const shouldDub =
+      (args.audioMode || 'dubbing') === 'dubbing' &&
+      Array.isArray(args.segments) &&
+      args.segments.length > 0;
 
-    if (args.burnSubtitles && args.segments && args.segments.length > 0) {
-      // Escape Windows path for FFmpeg subtitles filter
+    const tempDubWavPath = path.join(
+      os.tmpdir(),
+      `zoren_dub_${Date.now()}_${Math.random().toString(16).slice(2)}.wav`
+    );
+
+    let hasDubTrack = false;
+    try {
+      if (shouldDub) {
+        const count = await synthesizeCloudTtsTrack(
+          ffmpegBin,
+          args.segments,
+          args.targetLang || 'vi',
+          args.voiceGender || 'female',
+          totalSec,
+          tempDubWavPath
+        );
+        hasDubTrack = count > 0 && fs.existsSync(tempDubWavPath);
+      }
+
+      const hasSubtitles =
+        Boolean(args.burnSubtitles) &&
+        Array.isArray(args.segments) &&
+        args.segments.length > 0;
+
+      // Nhích phụ đề Tiếng Việt cao hơn (MarginV=48) để thoát hẳn dòng phụ đề gốc bên dưới
       const escapedSrt = srtPath
         .replace(/\\/g, '/')
         .replace(/:/g, '\\:')
         .replace(/'/g, "\\'");
-      await runFfmpegWithProgress(
-        ffmpegBin,
-        [
-          '-y',
-          '-i',
-          args.videoPath,
-          '-vf',
-          `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,MarginV=24'`,
-          '-c:v',
-          'libx264',
-          '-preset',
-          'veryfast',
-          '-crf',
-          '22',
-          '-c:a',
-          'aac',
-          '-b:a',
-          '128k',
-          '-movflags',
-          '+faststart',
-          outputVideoPath,
-        ],
-        'render-video',
-        totalSec
-      );
-    } else {
-      await runFfmpegWithProgress(
-        ffmpegBin,
-        ['-y', '-i', args.videoPath, '-c', 'copy', outputVideoPath],
-        'render-video',
-        totalSec
-      );
+      const subtitleFilter = `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.5,Shadow=1,MarginV=48'`;
+
+      // Tỷ lệ hòa trộn âm thanh: 65% giọng lồng tiếng AI (input 1) + 35% âm thanh bản gốc (input 0)
+      const audioMixFilter =
+        '[0:a]volume=0.35[orig];[1:a]aresample=48000,volume=0.65[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]';
+
+      if (hasDubTrack && hasSubtitles) {
+        await runFfmpegWithProgress(
+          ffmpegBin,
+          [
+            '-y',
+            '-i',
+            args.videoPath,
+            '-i',
+            tempDubWavPath,
+            '-vf',
+            subtitleFilter,
+            '-filter_complex',
+            audioMixFilter,
+            '-map',
+            '0:v:0',
+            '-map',
+            '[aout]',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '22',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '160k',
+            '-movflags',
+            '+faststart',
+            outputVideoPath,
+          ],
+          'render-video',
+          totalSec
+        );
+      } else if (hasDubTrack) {
+        await runFfmpegWithProgress(
+          ffmpegBin,
+          [
+            '-y',
+            '-i',
+            args.videoPath,
+            '-i',
+            tempDubWavPath,
+            '-filter_complex',
+            audioMixFilter,
+            '-map',
+            '0:v:0',
+            '-map',
+            '[aout]',
+            '-c:v',
+            'copy',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '160k',
+            '-movflags',
+            '+faststart',
+            outputVideoPath,
+          ],
+          'render-video',
+          totalSec
+        );
+      } else if (hasSubtitles) {
+        await runFfmpegWithProgress(
+          ffmpegBin,
+          [
+            '-y',
+            '-i',
+            args.videoPath,
+            '-vf',
+            subtitleFilter,
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '22',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '128k',
+            '-movflags',
+            '+faststart',
+            outputVideoPath,
+          ],
+          'render-video',
+          totalSec
+        );
+      } else {
+        await runFfmpegWithProgress(
+          ffmpegBin,
+          ['-y', '-i', args.videoPath, '-c', 'copy', outputVideoPath],
+          'render-video',
+          totalSec
+        );
+      }
+    } finally {
+      if (fs.existsSync(tempDubWavPath)) {
+        try {
+          fs.unlinkSync(tempDubWavPath);
+        } catch {
+          // ignore
+        }
+      }
     }
 
     return {
