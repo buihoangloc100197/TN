@@ -124,7 +124,7 @@ export const NewProjectPage: React.FC<{
   const [estimatedMinutes, setEstimatedMinutes] = useState<number>(1);
   const [projectTitle, setProjectTitle] = useState('');
   const [sourceLang, setSourceLang] = useState('auto');
-  const [targetLang, setTargetLang] = useState('en');
+  const [targetLang, setTargetLang] = useState('vi');
   const [voiceGender, setVoiceGender] = useState<'female' | 'male'>('female');
   const [audioMode, setAudioMode] = useState<'dubbing' | 'subtitle_only'>(
     'dubbing'
@@ -542,10 +542,11 @@ export const NewProjectPage: React.FC<{
   };
 
   const handleOpenExportFolder = async () => {
+    const target = outputFilePath || exportDir;
     if (window.zorenDesktop) {
-      await window.zorenDesktop.openPath(exportDir);
+      await window.zorenDesktop.openPath(target);
     } else {
-      message.info(`Thư mục lưu file: ${exportDir}`);
+      message.info(`Tệp thành phẩm: ${target}`);
     }
   };
 
@@ -595,19 +596,55 @@ export const NewProjectPage: React.FC<{
             </div>
 
             {selectedFile && (
-              <Descriptions
-                bordered
-                size="small"
-                column={1}
-                className="rounded-xl overflow-hidden"
-              >
-                <Descriptions.Item label="Tên tệp">{selectedFile.name}</Descriptions.Item>
-                <Descriptions.Item label="Đường dẫn">{selectedFile.path}</Descriptions.Item>
-                <Descriptions.Item label="Dung lượng">{formattedFileSize}</Descriptions.Item>
-                <Descriptions.Item label="Dự kiến sử dụng">
-                  <Tag color="cyan">{estimatedMinutes} phút</Tag>
-                </Descriptions.Item>
-              </Descriptions>
+              <div className="space-y-4">
+                <Descriptions
+                  bordered
+                  size="small"
+                  column={1}
+                  className="rounded-xl overflow-hidden"
+                >
+                  <Descriptions.Item label="Tên tệp gốc">{selectedFile.name}</Descriptions.Item>
+                  <Descriptions.Item label="Đường dẫn gốc">{selectedFile.path}</Descriptions.Item>
+                  <Descriptions.Item label="Dung lượng">{formattedFileSize}</Descriptions.Item>
+                  <Descriptions.Item label="Dự kiến sử dụng">
+                    <Tag color="cyan">{estimatedMinutes} phút</Tag>
+                  </Descriptions.Item>
+                </Descriptions>
+
+                <div className="rounded-2xl bg-[#0c111f] border border-slate-800 p-4 space-y-3">
+                  <div>
+                    <Text className="text-xs text-slate-300 font-medium block mb-1.5">
+                      Tiêu đề video &amp; Tên tệp xuất ra (bạn có thể sửa tùy ý)
+                    </Text>
+                    <Input
+                      value={projectTitle}
+                      onChange={(e) => setProjectTitle(e.target.value)}
+                      placeholder="VD: Tap 7 - Dich Tieng Viet"
+                      allowClear
+                    />
+                    <Text className="text-[11px] text-cyan-400/90 block mt-1 font-mono truncate">
+                      Sẽ xuất thành: {(projectTitle.trim() || 'zoren_video').replace(/[<>:"/\\|?*]+/g, ' ')}.mp4 &amp; .srt
+                    </Text>
+                  </div>
+
+                  <div>
+                    <Text className="text-xs text-slate-300 font-medium block mb-1.5">
+                      Đường dẫn thư mục lưu video sau khi xử lý
+                    </Text>
+                    <Space.Compact className="w-full">
+                      <Input value={exportDir} readOnly />
+                      <Button
+                        type="primary"
+                        ghost
+                        icon={<FolderOpenOutlined />}
+                        onClick={handlePickExportDir}
+                      >
+                        Chọn đường dẫn
+                      </Button>
+                    </Space.Compact>
+                  </div>
+                </div>
+              </div>
             )}
 
             {selectedFile && !hasEnoughMinutes && (
@@ -651,11 +688,19 @@ export const NewProjectPage: React.FC<{
           <Col xs={24} lg={14}>
             <Card className="zoren-card h-full" title="Thiết lập chuyển ngữ & giọng đọc">
               <Form layout="vertical" size="large">
-                <Form.Item label="Tên dự án">
+                <Form.Item
+                  label="Tiêu đề video & Tên tệp xuất ra"
+                  extra={
+                    <span className="text-[11px] text-cyan-400/90 font-mono">
+                      Tệp xuất: {exportDir}\{(projectTitle.trim() || 'zoren_video').replace(/[<>:"/\\|?*]+/g, ' ')}.mp4
+                    </span>
+                  }
+                >
                   <Input
                     value={projectTitle}
                     onChange={(e) => setProjectTitle(e.target.value)}
-                    placeholder="Nhập tên dự án video..."
+                    placeholder="Nhập tiêu đề / tên tệp video muốn lưu..."
+                    allowClear
                   />
                 </Form.Item>
 
@@ -762,16 +807,18 @@ export const NewProjectPage: React.FC<{
                 </div>
 
                 <div>
-                  <Text className="text-xs text-slate-400 block mb-1.5">
-                    Thư mục lưu thành phẩm trên máy
+                  <Text className="text-xs text-slate-300 font-medium block mb-1.5">
+                    Đường dẫn thư mục lưu thành phẩm
                   </Text>
                   <Space.Compact className="w-full">
                     <Input value={exportDir} readOnly size="middle" />
                     <Button
+                      type="primary"
+                      ghost
                       icon={<FolderOpenOutlined />}
                       onClick={handlePickExportDir}
                     >
-                      Đổi
+                      Chọn đường dẫn
                     </Button>
                   </Space.Compact>
                 </div>

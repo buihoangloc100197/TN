@@ -45,9 +45,10 @@ function formatSrtTime(seconds: number): string {
 function sanitizeFileName(raw: string): string {
   return (
     raw
-      .replace(/[<>:"/\\|?*]+/g, '_')
-      .replace(/\s+/g, '_')
-      .slice(0, 80) || 'zoren_video'
+      .replace(/[<>:"/\\|?*]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || 'zoren_video'
   );
 }
 
@@ -565,7 +566,13 @@ ipcMain.handle(
 
     const baseName = sanitizeFileName(args.projectTitle);
     const srtPath = path.join(outDir, `${baseName}.srt`);
-    const outputVideoPath = path.join(outDir, `${baseName}_zoren.mp4`);
+    let outputVideoPath = path.join(outDir, `${baseName}.mp4`);
+    if (
+      path.resolve(outputVideoPath).toLowerCase() ===
+      path.resolve(args.videoPath).toLowerCase()
+    ) {
+      outputVideoPath = path.join(outDir, `${baseName}_zoren.mp4`);
+    }
 
     const srtContent = (args.segments || [])
       .map(

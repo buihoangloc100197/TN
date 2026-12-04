@@ -4,6 +4,7 @@ import type { LocalExportProject, ZorenUserProfile } from '@/types/electron';
 
 const STORAGE_FALLBACK_KEY = 'zoren_desktop_session_v1';
 const LOCAL_PROJECTS_KEY = 'zoren_desktop_projects_v1';
+const EXPORT_DIR_KEY = 'zoren_desktop_export_dir_v1';
 
 interface AuthState {
   token: string | null;
@@ -39,7 +40,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   hydrate: async () => {
     try {
       let defaultExportDir = get().defaultExportDir;
-      if (window.zorenDesktop) {
+      const savedDir = localStorage.getItem(EXPORT_DIR_KEY);
+      if (savedDir && savedDir.trim()) {
+        defaultExportDir = savedDir.trim();
+      } else if (window.zorenDesktop) {
         const info = await window.zorenDesktop.getAppInfo();
         defaultExportDir = info.defaultExportDir;
       }
@@ -119,7 +123,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ token: null, user: null });
   },
 
-  setDefaultExportDir: (dir) => set({ defaultExportDir: dir }),
+  setDefaultExportDir: (dir) => {
+    try {
+      localStorage.setItem(EXPORT_DIR_KEY, dir);
+    } catch {
+      // ignore
+    }
+    set({ defaultExportDir: dir });
+  },
 
   addLocalProject: (project) => {
     const next = [project, ...get().localProjects].slice(0, 50);
