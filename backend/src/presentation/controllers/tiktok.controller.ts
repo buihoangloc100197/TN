@@ -637,4 +637,100 @@ export class TiktokController {
       },
     };
   }
+
+  // ============================================================================
+  // 4. AI TẠO CAPTION & HASHTAG CHUẨN THUẬT TOÁN TIKTOK (3 TẦNG — 5 HASHTAG)
+  // ============================================================================
+
+  @Post('tiktok/generate-caption')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async generateAlgorithmCaption(@Body() body: any) {
+    const title = String(body?.title || '').trim().slice(0, 200);
+    const transcriptSample = String(body?.transcriptSample || '')
+      .trim()
+      .slice(0, 1500);
+    const targetLang = String(body?.targetLang || 'vi').trim().toLowerCase();
+
+    const groqKey = process.env.GROQ_API_KEY?.trim();
+    const providers = [
+      ...(groqKey
+        ? [
+            {
+              url: 'https://api.groq.com/openai/v1/chat/completions',
+              key: groqKey,
+              model: 'qwen/qwen3.8-27b',
+            },
+            {
+              url: 'https://api.groq.com/openai/v1/chat/completions',
+              key: groqKey,
+              model: 'openai/gpt-oss-120b',
+            },
+          ]
+        : []),
+      ...(process.env.OPENROUTER_API_KEY?.trim()
+        ? [
+            {
+              url: 'https://openrouter.ai/api/v1/chat/completions',
+              key: process.env.OPENROUTER_API_KEY.trim(),
+              model: (process.env.OPENROUTER_MODEL || 'openrouter/free').trim(),
+            },
+          ]
+        : []),
+    ];
+
+    const systemPrompt =
+      `You are a TikTok Vietnam growth & SEO specialist. Write a high-retention TikTok caption optimized for the TikTok recommendation algorithm.\n` +
+      `STRICT RULES:\n` +
+      `1. Line 1: 1 short, curiosity-driven hook sentence in ${targetLang === 'en' ? 'English' : 'Vietnamese'} (max 110 characters) based on the video content, ending with a short question or CTA to trigger comments.\n` +
+      `2. Line 2: Blank line.\n` +
+      `3. Line 3: EXACTLY 5 hashtags (NEVER spam 8+ generic tags) following TikTok's 3-tier SEO formula:\n` +
+      `   - 2 ultra-specific NICHE hashtags matching the exact video topic/genre (no accents/spaces, lowercase, e.g. #phimngantrungquoc #reviewphim #hoathinh3d #truyenai #tamly #kienthuc).\n` +
+      `   - 2 mid-volume discovery hashtags (e.g. #phimhaymoingay #vietsub #longtieng #tomtatphim).\n` +
+      `   - 1 broad reach hashtag (#xuhuong).\n` +
+      `Return ONLY the final caption text (no quotes, no explanation, no markdown).`;
+
+    const userPrompt = `Video title: ${title || 'Video mới'}\nVideo dialogue excerpt:\n${transcriptSample || '(Không có trích đoạn lời thoại)'}`;
+
+    for (const p of providers) {
+      try {
+        const resp = await fetch(p.url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${p.key}`,
+          },
+          body: JSON.stringify({
+            model: p.model,
+            temperature: 0.7,
+            max_tokens: 220,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+        });
+        if (!resp.ok) continue;
+        const json: any = await resp.json();
+        const caption = String(json?.choices?.[0]?.message?.content || '')
+          .replace(/^["'`]+|["'`]+$/g, '')
+          .trim();
+        if (caption && caption.includes('#')) {
+          return {
+            success: true,
+            data: { caption, source: 'ai' },
+          };
+        }
+      } catch {
+        // Thử provider tiếp theo
+      }
+    }
+
+    // Fallback chuẩn 3 tầng (đúng 5 hashtag, không spam)
+    const fallback = `${title || 'Đoạn kết khiến ai cũng bất ngờ, bạn nghĩ sao?'}\n\n#phimnganhay #reviewphim #vietsub #longtieng #xuhuong`;
+    return {
+      success: true,
+      data: { caption: fallback, source: 'fallback' },
+    };
+  }
 }

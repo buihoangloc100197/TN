@@ -140,6 +140,7 @@ export const NewProjectPage: React.FC<{
   const [running, setRunning] = useState(false);
   const [processError, setProcessError] = useState<string | null>(null);
   const [outputFilePath, setOutputFilePath] = useState<string>('');
+  const [translatedSample, setTranslatedSample] = useState<string>('');
   const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
   const [subSteps, setSubSteps] = useState<SubStepItem[]>(createInitialSubSteps);
   const [liveTelemetry, setLiveTelemetry] = useState<ProcessProgressPayload | null>(null);
@@ -416,6 +417,14 @@ export const NewProjectPage: React.FC<{
       }
 
       const segmentCount = Array.isArray(aiData.segments) ? aiData.segments.length : 0;
+      const sampleLines = Array.isArray(aiData.segments)
+        ? aiData.segments
+            .slice(0, 18)
+            .map((s: any) => String(s?.translatedText || '').trim())
+            .filter(Boolean)
+            .join('\n')
+        : '';
+      setTranslatedSample(sampleLines);
       const detectedLang = String(aiData.detectedLang || sourceLang).toUpperCase();
       updateSubStep('2.1', { status: 'done', detail: `Đã tải lên ${audioSizeLabel}` });
       updateSubStep('2.2', {
@@ -1224,6 +1233,8 @@ export const NewProjectPage: React.FC<{
         onClose={() => setTiktokModalOpen(false)}
         videoFilePath={outputFilePath}
         defaultTitle={projectTitle}
+        transcriptSample={translatedSample}
+        targetLang={targetLang}
       />
     </div>
   );

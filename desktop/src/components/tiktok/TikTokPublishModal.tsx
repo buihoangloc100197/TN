@@ -20,6 +20,7 @@ import {
   CheckCircleOutlined,
   CloudUploadOutlined,
   LinkOutlined,
+  ThunderboltOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import { apiClient } from '@/lib/api';
@@ -35,21 +36,17 @@ const PRIVACY_LABELS: Record<string, string> = {
 
 function buildTrendingCaption(rawTitle: string): string {
   const cleanTitle = (rawTitle || '').trim();
-  const baseTags = [
-    '#xuhuong',
-    '#xuhuongtiktok',
-    '#fyp',
-    '#viral',
-    '#tiktokvietnam',
-    '#vietsub',
-    '#longtieng',
-    '#phimhay',
-  ];
-  // Giữ nguyên nếu người dùng đã có hashtag sẵn, chỉ bổ sung các hashtag xu hướng còn thiếu
+  // Công thức 3 tầng chuẩn thuật toán TikTok (đúng 5 hashtag: 2 ngách + 2 khám phá + 1 xu hướng, không spam)
   const lower = cleanTitle.toLowerCase();
-  const missingTags = baseTags.filter((t) => !lower.includes(t.toLowerCase()));
-  if (!cleanTitle) return baseTags.join(' ');
-  return `${cleanTitle}\n\n${missingTags.join(' ')}`.trim();
+  const isAnime = /漫剧|动漫|anime|hoạt hình|tu tiên|hệ thống|huyền huyễn/.test(lower);
+  const nicheTags = isAnime
+    ? ['#hoathinh3d', '#truyenai']
+    : ['#phimngantrungquoc', '#reviewphim'];
+  const midTags = ['#vietsub', '#longtieng'];
+  const broadTag = '#xuhuong';
+  const tags = [...nicheTags, ...midTags, broadTag].join(' ');
+  if (!cleanTitle) return tags;
+  return `${cleanTitle}\n\n${tags}`.trim();
 }
 
 interface TikTokPublishModalProps {
@@ -57,6 +54,8 @@ interface TikTokPublishModalProps {
   onClose: () => void;
   videoFilePath: string;
   defaultTitle?: string;
+  transcriptSample?: string;
+  targetLang?: string;
 }
 
 export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
@@ -64,6 +63,8 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
   onClose,
   videoFilePath,
   defaultTitle = '',
+  transcriptSample = '',
+  targetLang = 'vi',
 }) => {
   const { message } = AntdApp.useApp();
   const [loadingStatus, setLoadingStatus] = useState(false);
@@ -86,6 +87,7 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
   const [disableStitch, setDisableStitch] = useState(false);
 
   const [uploading, setUploading] = useState(false);
+  const [generatingCaption, setGeneratingCaption] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
   const [uploadStageText, setUploadStageText] = useState('');
   const [publishedSuccess, setPublishedSuccess] = useState(false);
@@ -127,6 +129,25 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
     }
   }, []);
 
+  const handleGenerateAiCaption = useCallback(async () => {
+    setGeneratingCaption(true);
+    try {
+      const res = await apiClient.post('/tiktok/generate-caption', {
+        title: defaultTitle,
+        transcriptSample,
+        targetLang,
+      });
+      const aiCaption = res.data?.data?.caption;
+      if (aiCaption) {
+        setCaption(aiCaption);
+      }
+    } catch {
+      setCaption(buildTrendingCaption(defaultTitle));
+    } finally {
+      setGeneratingCaption(false);
+    }
+  }, [defaultTitle, transcriptSample, targetLang]);
+
   useEffect(() => {
     if (open) {
       setCaption(buildTrendingCaption(defaultTitle));
@@ -136,8 +157,9 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
       setUploadStageText('');
       setErrorMsg(null);
       loadTikTokState();
+      handleGenerateAiCaption();
     }
-  }, [open, defaultTitle, loadTikTokState]);
+  }, [open, defaultTitle, loadTikTokState, handleGenerateAiCaption]);
 
   useEffect(() => {
     const onConnected = () => {
@@ -403,15 +425,32 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
 
               {mode === 'direct' && (
                 <>
-                  <Form.Item label="Mô tả & Hashtag (Caption)">
+                  <Form.Item
+                    label={
+                      <div className="w-full flex items-center justify-between gap-2">
+                        <span>Mô tả &amp; Hashtag chuẩn thuật toán TikTok (3 tầng)</span>
+                        <Button
+                          type="link"
+                          size="small"
+                          icon={<ThunderboltOutlined />}
+                          loading={generatingCaption}
+                          disabled={uploading}
+                          onClick={handleGenerateAiCaption}
+                          className="!p-0 text-xs"
+                        >
+                          AI viết lại hashtag
+                        </Button>
+                      </div>
+                    }
+                  >
                     <Input.TextArea
-                      rows={3}
+                      rows={4}
                       maxLength={2200}
                       showCount
-                      disabled={uploading}
+                      disabled={uploading || generatingCaption}
                       value={caption}
                       onChange={(e) => setCaption(e.target.value)}
-                      placeholder="Nhập tiêu đề video và #hashtag..."
+                      placeholder="AI đang phân tích nội dung video để tạo câu mở đầu thu hút & 5 hashtag chuẩn thuật toán TikTok..."
                     />
                   </Form.Item>
 
