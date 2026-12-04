@@ -491,13 +491,13 @@ function setupAutoUpdater(): void {
     });
   });
 
-  // Tự động kiểm tra bản mới sau 4 giây kể từ khi mở App và lặp lại mỗi 15 phút khi đang mở
+  // Tự động kiểm tra bản mới sau 4 giây kể từ khi mở App và lặp lại mỗi 3 phút khi đang mở
   setTimeout(() => {
     autoUpdater.checkForUpdates().catch(() => {});
   }, 4000);
   setInterval(() => {
     autoUpdater.checkForUpdates().catch(() => {});
-  }, 15 * 60 * 1000);
+  }, 3 * 60 * 1000);
 }
 
 ipcMain.handle('zoren:check-updates', async () => {
@@ -514,7 +514,8 @@ ipcMain.handle('zoren:check-updates', async () => {
 
 ipcMain.handle('zoren:install-update', () => {
   if (app.isPackaged) {
-    autoUpdater.quitAndInstall(false, true);
+    // isSilent = true: cập nhật âm thầm không hiện cửa sổ cài đặt .exe, tự mở lại App ngay sau đó
+    autoUpdater.quitAndInstall(true, true);
   }
   return true;
 });

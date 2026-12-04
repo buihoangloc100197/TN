@@ -28,10 +28,29 @@ const { Text } = Typography;
 
 const PRIVACY_LABELS: Record<string, string> = {
   PUBLIC_TO_EVERYONE: 'Công khai (Mọi người)',
-  MUTUAL_FOLLOW_FRIENDS: 'Bạn bè (Follow lẫn nhau)',
   FOLLOWER_OF_CREATOR: 'Người theo dõi kênh',
+  MUTUAL_FOLLOW_FRIENDS: 'Bạn bè (Follow lẫn nhau)',
   SELF_ONLY: 'Chỉ mình tôi (Riêng tư)',
 };
+
+function buildTrendingCaption(rawTitle: string): string {
+  const cleanTitle = (rawTitle || '').trim();
+  const baseTags = [
+    '#xuhuong',
+    '#xuhuongtiktok',
+    '#fyp',
+    '#viral',
+    '#tiktokvietnam',
+    '#vietsub',
+    '#longtieng',
+    '#phimhay',
+  ];
+  // Giữ nguyên nếu người dùng đã có hashtag sẵn, chỉ bổ sung các hashtag xu hướng còn thiếu
+  const lower = cleanTitle.toLowerCase();
+  const missingTags = baseTags.filter((t) => !lower.includes(t.toLowerCase()));
+  if (!cleanTitle) return baseTags.join(' ');
+  return `${cleanTitle}\n\n${missingTags.join(' ')}`.trim();
+}
 
 interface TikTokPublishModalProps {
   open: boolean;
@@ -51,11 +70,17 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
   const [configured, setConfigured] = useState(true);
   const [connected, setConnected] = useState(false);
   const [channelName, setChannelName] = useState('');
-  const [privacyOptions, setPrivacyOptions] = useState<string[]>(['SELF_ONLY']);
+  const [privacyOptions, setPrivacyOptions] = useState<string[]>([
+    'PUBLIC_TO_EVERYONE',
+    'FOLLOWER_OF_CREATOR',
+    'MUTUAL_FOLLOW_FRIENDS',
+    'SELF_ONLY',
+  ]);
+  const [creatorSupportedPublic, setCreatorSupportedPublic] = useState(true);
 
   const [mode, setMode] = useState<'direct' | 'draft'>('direct');
-  const [caption, setCaption] = useState(defaultTitle);
-  const [privacyLevel, setPrivacyLevel] = useState('SELF_ONLY');
+  const [caption, setCaption] = useState(() => buildTrendingCaption(defaultTitle));
+  const [privacyLevel, setPrivacyLevel] = useState('PUBLIC_TO_EVERYONE');
   const [disableComment, setDisableComment] = useState(false);
   const [disableDuet, setDisableDuet] = useState(false);
   const [disableStitch, setDisableStitch] = useState(false);
@@ -83,8 +108,14 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
           setChannelName(info.creatorNickname);
         }
         if (Array.isArray(info?.privacyLevelOptions) && info.privacyLevelOptions.length > 0) {
-          setPrivacyOptions(info.privacyLevelOptions);
-          setPrivacyLevel(info.privacyLevelOptions[0]);
+          const apiOpts: string[] = info.privacyLevelOptions;
+          const hasPublic = apiOpts.includes('PUBLIC_TO_EVERYONE');
+          setCreatorSupportedPublic(hasPublic);
+          const mergedOpts = Array.from(
+            new Set(['PUBLIC_TO_EVERYONE', ...apiOpts, 'SELF_ONLY'])
+          );
+          setPrivacyOptions(mergedOpts);
+          setPrivacyLevel(hasPublic ? 'PUBLIC_TO_EVERYONE' : apiOpts[0]);
         }
       }
     } catch (err: any) {
@@ -98,7 +129,7 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setCaption(defaultTitle);
+      setCaption(buildTrendingCaption(defaultTitle));
       setPublishedSuccess(false);
       setUploading(false);
       setUploadPercent(0);
@@ -384,7 +415,16 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
                     />
                   </Form.Item>
 
-                  <Form.Item label="Quyền riêng tư">
+                  <Form.Item
+                    label="Quyền riêng tư"
+                    extra={
+                      !creatorSupportedPublic && privacyLevel === 'PUBLIC_TO_EVERYONE' ? (
+                        <span className="text-[11px] text-amber-300">
+                          Lưu ý: Nếu kênh TikTok đang bật chế độ Tài khoản riêng tư hoặc App đang ở Sandbox chưa duyệt Production, TikTok có thể từ chối Công khai — hãy tắt Tài khoản riêng tư trên TikTok hoặc chọn Chỉ mình tôi khi test Sandbox.
+                        </span>
+                      ) : undefined
+                    }
+                  >
                     <Select
                       value={privacyLevel}
                       onChange={setPrivacyLevel}
