@@ -54,17 +54,24 @@ export const StudioShell: React.FC = () => {
       if (payload.status === 'not-available') {
         manualCheckRef.current = false;
         setCheckingUpdate(false);
-        message.success('Đây đã là phiên bản mới nhất!');
+        message.success({
+          key: 'zoren-update-check',
+          content: 'Đây đã là phiên bản mới nhất!',
+        });
       } else if (payload.status === 'available') {
         manualCheckRef.current = false;
         setCheckingUpdate(false);
-        message.info(
-          `Phát hiện phiên bản mới v${payload.version || ''} — đang tự động tải về...`
-        );
+        message.info({
+          key: 'zoren-update-check',
+          content: `Phát hiện phiên bản mới v${payload.version || ''} — đang tự động tải về...`,
+        });
       } else if (payload.status === 'error') {
         manualCheckRef.current = false;
         setCheckingUpdate(false);
-        message.warning(payload.message || 'Không thể kiểm tra bản cập nhật.');
+        message.warning({
+          key: 'zoren-update-check',
+          content: payload.message || 'Không thể kiểm tra bản cập nhật.',
+        });
       }
     });
   }, [message]);
@@ -78,19 +85,27 @@ export const StudioShell: React.FC = () => {
       if (res?.status === 'dev-mode') {
         manualCheckRef.current = false;
         setCheckingUpdate(false);
-        message.info('Đây là phiên bản phát triển cục bộ.');
+        message.info({
+          key: 'zoren-update-check',
+          content: 'Đây là phiên bản phát triển cục bộ.',
+        });
       } else if (res?.status === 'error') {
         manualCheckRef.current = false;
         setCheckingUpdate(false);
-        message.warning(res.message || 'Không thể kiểm tra bản cập nhật.');
+        message.warning({
+          key: 'zoren-update-check',
+          content: res.message || 'Không thể kiểm tra bản cập nhật.',
+        });
       } else {
-        message.info('Đang kiểm tra phiên bản mới từ máy chủ...');
         // Fallback nếu sau 8 giây không có sự kiện trả về
         setTimeout(() => {
           if (manualCheckRef.current) {
             manualCheckRef.current = false;
             setCheckingUpdate(false);
-            message.success('Đây đã là phiên bản mới nhất!');
+            message.success({
+              key: 'zoren-update-check',
+              content: 'Đây đã là phiên bản mới nhất!',
+            });
           }
         }, 8000);
       }
