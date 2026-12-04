@@ -23,6 +23,7 @@ import {
 } from '@ant-design/icons';
 import { useAuthStore } from '@/store/useAuthStore';
 import { TikTokPublishModal } from '@/components/tiktok/TikTokPublishModal';
+import { ZorenVideoPlayer } from '@/components/video/ZorenVideoPlayer';
 import type { LocalExportProject } from '@/types/electron';
 
 const { Title, Text } = Typography;
@@ -319,16 +320,11 @@ export const ProjectsPage: React.FC<{
         destroyOnClose
       >
         {previewVideo?.videoPath && (
-          <div className="rounded-xl overflow-hidden bg-black border border-slate-700 shadow-2xl">
-            <video
-              key={previewVideo.videoPath}
-              src={`zoren-media://local?path=${encodeURIComponent(previewVideo.videoPath)}`}
-              controls
-              playsInline
-              autoPlay
-              className="w-full max-h-[500px] mx-auto bg-black"
-            />
-          </div>
+          <ZorenVideoPlayer
+            filePath={previewVideo.videoPath}
+            autoPlay
+            maxHeightClass="max-h-[500px]"
+          />
         )}
       </Modal>
 

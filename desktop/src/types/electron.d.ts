@@ -32,6 +32,7 @@ export interface TiktokUploadProgressPayload {
 
 export interface ZorenDesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
+  getMediaUrl: (filePath: string) => Promise<string>;
   selectVideoFile: () => Promise<SelectedVideoFile | null>;
   selectExportDir: () => Promise<string | null>;
   openPath: (targetPath: string) => Promise<boolean>;

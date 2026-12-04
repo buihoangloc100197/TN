@@ -37,6 +37,7 @@ import {
 import { apiClient } from '@/lib/api';
 import { useAuthStore } from '@/store/useAuthStore';
 import { TikTokPublishModal } from '@/components/tiktok/TikTokPublishModal';
+import { ZorenVideoPlayer } from '@/components/video/ZorenVideoPlayer';
 import type {
   ProcessProgressPayload,
   SelectedVideoFile,
@@ -1256,16 +1257,10 @@ export const NewProjectPage: React.FC<{
             </div>
 
             {outputFilePath && (
-              <div className="rounded-2xl overflow-hidden bg-black border border-slate-700/80 shadow-2xl">
-                <video
-                  key={outputFilePath}
-                  src={`zoren-media://local?path=${encodeURIComponent(outputFilePath)}`}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full max-h-[460px] mx-auto bg-black"
-                />
-              </div>
+              <ZorenVideoPlayer
+                filePath={outputFilePath}
+                maxHeightClass="max-h-[460px]"
+              />
             )}
           </div>
         </Card>

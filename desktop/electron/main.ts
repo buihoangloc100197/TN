@@ -10,7 +10,9 @@ import {
 import { autoUpdater } from 'electron-updater';
 import { ChildProcess, execFile, spawn } from 'child_process';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import { Readable } from 'stream';
@@ -71,6 +73,102 @@ function sanitizeFileName(raw: string): string {
 const APP_PROTOCOL = 'zoren';
 let mainWindow: BrowserWindow | null = null;
 let activeFfmpegProcess: ChildProcess | null = null;
+let localMediaPort = 0;
+const localMediaToken = crypto.randomBytes(16).toString('hex');
+
+function startLocalMediaServer(): void {
+  const server = http.createServer((req, res) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (
+        reqUrl.pathname !== '/media' ||
+        reqUrl.searchParams.get('token') !== localMediaToken
+      ) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
+      const filePath = reqUrl.searchParams.get('path') || '';
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      if (!['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'].includes(ext)) {
+        res.writeHead(403);
+        res.end('Unsupported media');
+        return;
+      }
+
+      const stat = fs.statSync(filePath);
+      const fileSize = stat.size;
+      const mimeType =
+        ext === '.webm'
+          ? 'video/webm'
+          : ext === '.mov'
+            ? 'video/quicktime'
+            : 'video/mp4';
+
+      const range = req.headers.range;
+      if (range) {
+        const match = range.match(/bytes=(\d*)-(\d*)/);
+        const start = match && match[1] ? parseInt(match[1], 10) : 0;
+        const end =
+          match && match[2] ? Math.min(fileSize - 1, parseInt(match[2], 10)) : fileSize - 1;
+
+        if (start >= fileSize || start > end) {
+          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+          res.end();
+          return;
+        }
+
+        const chunkSize = end - start + 1;
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': chunkSize,
+          'Content-Type': mimeType,
+          'Cache-Control': 'no-cache',
+        });
+
+        const stream = fs.createReadStream(filePath, { start, end });
+        stream.on('error', () => {
+          if (!res.headersSent) res.writeHead(500);
+          res.end();
+        });
+        req.on('close', () => stream.destroy());
+        stream.pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': fileSize,
+          'Content-Type': mimeType,
+          'Cache-Control': 'no-cache',
+        });
+        const stream = fs.createReadStream(filePath);
+        stream.on('error', () => {
+          if (!res.headersSent) res.writeHead(500);
+          res.end();
+        });
+        req.on('close', () => stream.destroy());
+        stream.pipe(res);
+      }
+    } catch {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+
+  server.listen(0, '127.0.0.1', () => {
+    const addr = server.address();
+    if (addr && typeof addr === 'object') {
+      localMediaPort = addr.port;
+    }
+  });
+}
 
 interface FfmpegProgressEvent {
   phase: 'extract-audio' | 'tts-dubbing' | 'render-video';
@@ -438,6 +536,7 @@ if (!gotSingleInstanceLock) {
   }
 
   app.whenReady().then(() => {
+    startLocalMediaServer();
     // Giao thức phát video thành phẩm cục bộ (hỗ trợ Range 206 cho tua video mượt mà)
     protocol.handle('zoren-media', (request) => {
       try {
@@ -603,7 +702,19 @@ ipcMain.handle('zoren:get-app-info', () => ({
   version: app.getVersion(),
   platform: process.platform,
   defaultExportDir: getDefaultExportDir(),
+  mediaBaseUrl: localMediaPort
+    ? `http://127.0.0.1:${localMediaPort}/media?token=${localMediaToken}`
+    : '',
 }));
+
+ipcMain.handle('zoren:get-media-url', (_event, filePath: string) => {
+  const clean = String(filePath || '').trim();
+  if (!clean) return '';
+  if (localMediaPort) {
+    return `http://127.0.0.1:${localMediaPort}/media?token=${localMediaToken}&path=${encodeURIComponent(clean)}`;
+  }
+  return `zoren-media://local?path=${encodeURIComponent(clean)}`;
+});
 
 ipcMain.handle('zoren:select-video-file', async () => {
   if (!mainWindow) return null;

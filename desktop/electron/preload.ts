@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
   getAppInfo: (): Promise<DesktopAppInfo> =>
     ipcRenderer.invoke('zoren:get-app-info'),
 
+  getMediaUrl: (filePath: string): Promise<string> =>
+    ipcRenderer.invoke('zoren:get-media-url', filePath),
+
   selectVideoFile: (): Promise<SelectedVideoFile | null> =>
     ipcRenderer.invoke('zoren:select-video-file'),
 
