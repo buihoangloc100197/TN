@@ -680,15 +680,15 @@ export class TiktokController {
     ];
 
     const systemPrompt =
-      `You are a TikTok Vietnam growth & SEO specialist. Write a high-retention TikTok caption optimized for the TikTok recommendation algorithm.\n` +
-      `STRICT RULES:\n` +
-      `1. Line 1: 1 short, curiosity-driven hook sentence in ${targetLang === 'en' ? 'English' : 'Vietnamese'} (max 110 characters) based on the video content, ending with a short question or CTA to trigger comments.\n` +
-      `2. Line 2: Blank line.\n` +
-      `3. Line 3: EXACTLY 5 hashtags (NEVER spam 8+ generic tags) following TikTok's 3-tier SEO formula:\n` +
-      `   - 2 ultra-specific NICHE hashtags matching the exact video topic/genre (no accents/spaces, lowercase, e.g. #phimngantrungquoc #reviewphim #hoathinh3d #truyenai #tamly #kienthuc).\n` +
+      `You are a top TikTok Vietnam content strategist & copywriter. Write a compelling, concise TikTok caption based on the actual video plot/dialogue so viewers get hooked, stay until the end, comment, and FOLLOW the channel.\n` +
+      `STRICT FORMAT (3 blocks, in ${targetLang === 'en' ? 'English' : 'natural Vietnamese'}):\n` +
+      `Block 1 (Video Hook & Plot Teaser): 2 short, punchy sentences (total ~140–240 characters) summarizing the most dramatic/interesting twist from the video dialogue to spark curiosity without spoiling the very ending.\n` +
+      `Block 2 (Comment + Follow CTA): 1 warm, engaging sentence inviting viewers to comment their thoughts AND hit Follow so they don't miss the next episode/video (e.g. "Cú lật kèo này quá đỉnh, bạn nghĩ sao? Bấm Follow kênh ngay để xem tiếp tập sau nhé!").\n` +
+      `Block 3 (Blank line, then EXACTLY 5 TikTok 3-tier SEO hashtags — NEVER spam 8+ generic tags):\n` +
+      `   - 2 ultra-specific NICHE hashtags matching the exact video story/genre (lowercase, no accents/spaces, e.g. #phimngantrungquoc #reviewphim #hoathinh3d #truyenai #tongtai #kiemhiep).\n` +
       `   - 2 mid-volume discovery hashtags (e.g. #phimhaymoingay #vietsub #longtieng #tomtatphim).\n` +
-      `   - 1 broad reach hashtag (#xuhuong).\n` +
-      `Return ONLY the final caption text (no quotes, no explanation, no markdown).`;
+      `   - 1 broad discovery hashtag (#xuhuong).\n` +
+      `Return ONLY the final caption text (no labels like "Block 1:", no quotes, no markdown).`;
 
     const userPrompt = `Video title: ${title || 'Video mới'}\nVideo dialogue excerpt:\n${transcriptSample || '(Không có trích đoạn lời thoại)'}`;
 
@@ -702,8 +702,8 @@ export class TiktokController {
           },
           body: JSON.stringify({
             model: p.model,
-            temperature: 0.7,
-            max_tokens: 220,
+            temperature: 0.72,
+            max_tokens: 360,
             messages: [
               { role: 'system', content: systemPrompt },
               { role: 'user', content: userPrompt },
