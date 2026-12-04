@@ -536,69 +536,101 @@ export class DesktopController {
         : null,
     ].filter(Boolean) as Array<{ name: string; url: string; key: string; model: string }>;
 
-    const compactInput = segments.map((s) => ({ id: s.id, text: s.text }));
     const systemPrompt =
       `You are a professional video subtitle and dubbing translator. ` +
       `Translate all subtitle lines from ${sourceLang} to natural, spoken ${targetName}. ` +
       `Keep translations concise so they fit the spoken timing. ` +
       `Return ONLY a valid JSON array of objects: [{"id": number, "translated": string}]. No markdown or extra text.`;
 
-    for (const provider of providers) {
-      try {
-        const resp = await fetch(provider.url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${provider.key}`,
-          },
-          body: JSON.stringify({
-            model: provider.model,
-            temperature: 0.2,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: JSON.stringify(compactInput) },
-            ],
-          }),
-        });
+    // Chia nhỏ thành từng lô 40 câu để video dài hàng trăm câu thoại KHÔNG BAO GIỜ bị cắt cụt max_tokens
+    const BATCH_SIZE = 40;
+    const translatedMap = new Map<number, string>();
+    const providersUsed = new Set<string>();
 
-        if (!resp.ok) continue;
-        const json: any = await resp.json();
-        const content = String(json?.choices?.[0]?.message?.content || '').trim();
-        const match = content.match(/\[[\s\S]*\]/);
-        if (!match) continue;
+    for (let offset = 0; offset < segments.length; offset += BATCH_SIZE) {
+      const batch = segments.slice(offset, offset + BATCH_SIZE);
+      const compactInput = batch.map((s) => ({ id: s.id, text: s.text }));
+      let batchTranslated = false;
 
-        const parsed = JSON.parse(match[0]) as Array<{ id: number; translated: string }>;
-        const map = new Map<number, string>();
-        for (const item of parsed) {
-          if (item && typeof item.id === 'number' && typeof item.translated === 'string') {
-            map.set(item.id, item.translated.trim());
+      for (const provider of providers) {
+        try {
+          const resp = await fetch(provider.url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${provider.key}`,
+            },
+            body: JSON.stringify({
+              model: provider.model,
+              temperature: 0.2,
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: JSON.stringify(compactInput) },
+              ],
+            }),
+          });
+
+          if (!resp.ok) {
+            this.logger.warn(
+              `Batch ${offset}-${offset + batch.length} HTTP ${resp.status} from ${provider.name}`
+            );
+            continue;
           }
+          const json: any = await resp.json();
+          const content = String(json?.choices?.[0]?.message?.content || '').trim();
+          const match = content.match(/\[[\s\S]*\]/);
+          if (!match) continue;
+
+          const parsed = JSON.parse(match[0]) as Array<{
+            id: number;
+            translated: string;
+          }>;
+          let countInBatch = 0;
+          for (const item of parsed) {
+            if (
+              item &&
+              typeof item.id === 'number' &&
+              typeof item.translated === 'string' &&
+              item.translated.trim().length > 0
+            ) {
+              translatedMap.set(item.id, item.translated.trim());
+              countInBatch++;
+            }
+          }
+
+          if (countInBatch > 0) {
+            providersUsed.add(`${provider.name}:${provider.model}`);
+            batchTranslated = true;
+            break;
+          }
+        } catch (err: any) {
+          this.logger.warn(
+            `Translate batch fallback from ${provider.name}: ${err?.message || err}`
+          );
         }
+      }
 
-        const merged: TranslatedSegment[] = segments.map((s) => ({
-          id: s.id,
-          start: s.start,
-          end: s.end,
-          originalText: s.text,
-          translatedText: map.get(s.id) || s.text,
-        }));
-
-        return { segments: merged, providerUsed: `${provider.name}:${provider.model}` };
-      } catch (err: any) {
-        this.logger.warn(`Translate fallback from ${provider.name}: ${err?.message || err}`);
+      if (!batchTranslated) {
+        this.logger.warn(
+          `All providers failed for subtitle batch ${offset}-${offset + batch.length}; keeping original text for this batch.`
+        );
       }
     }
 
-    // Fallback an toàn giữ nguyên văn bản gốc nếu toàn bộ LLM gặp lỗi mạng
+    const merged: TranslatedSegment[] = segments.map((s) => ({
+      id: s.id,
+      start: s.start,
+      end: s.end,
+      originalText: s.text,
+      translatedText: translatedMap.get(s.id) || s.text,
+    }));
+
     return {
-      segments: segments.map((s) => ({
-        id: s.id,
-        start: s.start,
-        end: s.end,
-        originalText: s.text,
-        translatedText: s.text,
-      })),
-      providerUsed: 'fallback-original',
+      segments: merged,
+      providerUsed:
+        providersUsed.size > 0
+          ? Array.from(providersUsed).join(', ')
+          : 'fallback-original',
     };
   }
 }
