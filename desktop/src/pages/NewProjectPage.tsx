@@ -154,6 +154,10 @@ export const NewProjectPage: React.FC<{
   const [liveTelemetry, setLiveTelemetry] = useState<ProcessProgressPayload | null>(null);
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [etaSec, setEtaSec] = useState<number | null>(null);
+  const [liveTranslatedPreview, setLiveTranslatedPreview] = useState<
+    Array<{ original: string; translated: string }>
+  >([]);
   const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number>(Date.now());
   const [currentActionText, setCurrentActionText] = useState('');
   const lastLogEmitRef = useRef<number>(0);
@@ -190,11 +194,12 @@ export const NewProjectPage: React.FC<{
     }
   }, [activityLogs]);
 
-  // Đồng hồ đếm thời gian thực khi đang chạy
+  // Đồng hồ đếm thời gian thực + đếm ngược ETA mỗi giây khi đang chạy
   useEffect(() => {
     if (!running) return;
     const timer = window.setInterval(() => {
       setElapsedSec((prev) => prev + 1);
+      setEtaSec((prev) => (prev !== null && prev > 1 ? prev - 1 : prev));
     }, 1000);
     return () => window.clearInterval(timer);
   }, [running]);
@@ -206,6 +211,19 @@ export const NewProjectPage: React.FC<{
       setLiveTelemetry(payload);
       setLastHeartbeatAt(Date.now());
       setCurrentActionText(payload.message);
+
+      // Tính ETA còn lại cho bước FFmpeg/TTS
+      if (payload.phase === 'render-video' || payload.phase === 'extract-audio') {
+        const speedMatch = String(payload.speed || '').match(/([\d.]+)/);
+        const speedNum = speedMatch ? parseFloat(speedMatch[1]) : 0;
+        const remainVideo = Math.max(0, (payload.totalDurationSec || 0) - (payload.currentTimeSec || 0));
+        if (speedNum > 0.05 && remainVideo > 0) {
+          setEtaSec(Math.max(1, Math.round(remainVideo / speedNum)));
+        }
+      } else if (payload.phase === 'tts-dubbing' && payload.totalDurationSec > 0) {
+        const remainLines = Math.max(0, payload.totalDurationSec - (payload.currentTimeSec || 0));
+        setEtaSec(Math.max(1, Math.round(remainLines * 0.35)));
+      }
 
       if (payload.phase === 'extract-audio') {
         // Chiếm dải 8% -> 28% trên thanh tổng
@@ -423,17 +441,24 @@ export const NewProjectPage: React.FC<{
       // Giai đoạn 3: Dịch thuật ngữ cảnh song song 3 cụm cùng lúc (50 câu/cụm) -> nhanh gấp 3x & không timeout
       setStageIndex(2);
       setProgress(48);
+      setLiveTranslatedPreview([]);
       const CHUNK_SIZE = 50;
       const TRANSLATE_CONCURRENCY = 3;
       const totalChunks = Math.max(1, Math.ceil(rawSegments.length / CHUNK_SIZE));
       const chunkResults: any[][] = new Array(totalChunks);
+      const translateStartMs = Date.now();
       let completedChunks = 0;
       let completedLines = 0;
       let lastProviderUsed = 'AI';
 
+      // Ước tính ETA ban đầu cho bước dịch (~10s cho mỗi đợt 3 cụm song song)
+      const initialTranslateEta = Math.max(6, Math.ceil(totalChunks / TRANSLATE_CONCURRENCY) * 10);
+      setEtaSec(initialTranslateEta);
+
       updateSubStep('3.1', {
         status: 'running',
-        detail: `Đang dịch song song ${Math.min(TRANSLATE_CONCURRENCY, totalChunks)} cụm đầu tiên (0/${rawSegments.length} câu)...`,
+        percent: 2,
+        detail: `Đang dịch song song ${Math.min(TRANSLATE_CONCURRENCY, totalChunks)} cụm đầu tiên (0/${rawSegments.length} câu) — ước tính ~${formatDurationClock(initialTranslateEta)}`,
       });
       setCurrentActionText(
         `AI đang dịch song song ${totalChunks} cụm (${rawSegments.length} câu thoại) sang ${targetLang.toUpperCase()}...`
@@ -483,15 +508,38 @@ export const NewProjectPage: React.FC<{
         }
         completedChunks += 1;
         completedLines += chunk.length;
+
+        const translatePct = Math.min(100, Math.round((completedChunks / totalChunks) * 100));
+        const elapsedTransSec = Math.max(1, (Date.now() - translateStartMs) / 1000);
+        const remainingChunks = Math.max(0, totalChunks - completedChunks);
+        const estimatedRemainSec =
+          remainingChunks > 0
+            ? Math.max(2, Math.round((elapsedTransSec / completedChunks) * remainingChunks))
+            : 0;
+        setEtaSec(estimatedRemainSec > 0 ? estimatedRemainSec : null);
+
+        // Cập nhật 2 câu vừa dịch xong nhất để người dùng thấy trực tiếp AI đang chạy thật
+        const freshPreviews = chunkSegs
+          .filter((s: any) => s?.translatedText)
+          .slice(-2)
+          .map((s: any) => ({
+            original: String(s?.originalText || s?.text || '').trim(),
+            translated: String(s?.translatedText || '').trim(),
+          }));
+        if (freshPreviews.length > 0) {
+          setLiveTranslatedPreview(freshPreviews);
+        }
+
         updateSubStep('3.1', {
           status: 'running',
-          detail: `Đã dịch xong ${completedChunks}/${totalChunks} cụm (${Math.min(completedLines, rawSegments.length)}/${rawSegments.length} câu)...`,
+          percent: translatePct,
+          detail: `Đã dịch ${Math.min(completedLines, rawSegments.length)}/${rawSegments.length} câu (${completedChunks}/${totalChunks} cụm)${estimatedRemainSec > 0 ? ` • Còn khoảng ~${formatDurationClock(estimatedRemainSec)}` : ''}`,
         });
         setCurrentActionText(
-          `AI đang dịch tăng tốc: xong ${completedChunks}/${totalChunks} cụm (${Math.min(completedLines, rawSegments.length)}/${rawSegments.length} câu)...`
+          `AI đang dịch tăng tốc: xong ${completedChunks}/${totalChunks} cụm (${Math.min(completedLines, rawSegments.length)}/${rawSegments.length} câu)${estimatedRemainSec > 0 ? ` — Còn ~${formatDurationClock(estimatedRemainSec)}` : ''}`
         );
         setProgress(48 + Math.round((completedChunks / totalChunks) * 16));
-        pushLog(`Hoàn tất cụm ${c + 1}/${totalChunks} (${completedChunks}/${totalChunks} cụm đã xong)`);
+        pushLog(`Hoàn tất cụm ${c + 1}/${totalChunks} (${translatePct}%)`);
       };
 
       let nextChunkIdx = 0;
@@ -1103,6 +1151,11 @@ export const NewProjectPage: React.FC<{
                   <Tag icon={<ClockCircleOutlined />} color="blue" className="m-0 px-2.5 py-1 text-xs">
                     Đã chạy: {formatDurationClock(elapsedSec)}
                   </Tag>
+                  {running && etaSec !== null && etaSec > 0 && (
+                    <Tag color="purple" className="m-0 px-2.5 py-1 text-xs font-semibold">
+                      Còn khoảng: ~{formatDurationClock(etaSec)}
+                    </Tag>
+                  )}
                   {running && (
                     <Tag
                       color={isSlowHeartbeat ? 'warning' : 'success'}
@@ -1155,9 +1208,26 @@ export const NewProjectPage: React.FC<{
                       {progress}%
                     </Tag>
                   </div>
+                  {stageIndex === 2 && liveTranslatedPreview.length > 0 && (
+                    <div className="rounded-xl bg-indigo-950/60 border border-indigo-400/30 px-3 py-2 space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider font-semibold text-indigo-300">
+                        Câu thoại AI vừa dịch xong trực tiếp:
+                      </div>
+                      {liveTranslatedPreview.map((item, i) => (
+                        <div key={i} className="text-xs leading-snug">
+                          {item.original && (
+                            <div className="text-slate-400 truncate">Gốc: {item.original}</div>
+                          )}
+                          <div className="text-emerald-300 font-medium truncate">
+                            → {targetLang.toUpperCase()}: {item.translated}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {activityLogs.length > 0 && (
                     <div className="rounded-xl bg-slate-950/75 border border-slate-800/90 px-3 py-2 space-y-1">
-                      {activityLogs.slice(0, 3).map((log) => (
+                      {activityLogs.slice(-3).reverse().map((log) => (
                         <div key={log.id} className="text-[11px] font-mono text-slate-300 truncate">
                           <span className="text-slate-500 mr-2">[{log.time}]</span>
                           <span
