@@ -59,8 +59,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSession: (token, user) => {
     if (typeof window !== 'undefined') {
-      localStorage.setItem('zoren_session_token', token);
-      localStorage.setItem('zoren_user_profile', JSON.stringify(user));
+      try {
+        localStorage.setItem('zoren_session_token', token);
+        localStorage.setItem('zoren_user_profile', JSON.stringify(user));
+      } catch {
+        // Bỏ qua lỗi Storage bị hạn chế trên trình duyệt ẩn danh / WebView di động
+      }
     }
     set({ token, user, isLoadingAuth: false });
   },
@@ -75,16 +79,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
     if (typeof window !== 'undefined') {
-      localStorage.removeItem('zoren_session_token');
-      localStorage.removeItem('zoren_user_profile');
+      try {
+        localStorage.removeItem('zoren_session_token');
+        localStorage.removeItem('zoren_user_profile');
+      } catch {
+        // ignore
+      }
     }
     set({ token: null, user: null, isLoadingAuth: false, activeLocalPreview: null });
   },
 
   hydrateAuth: async () => {
     if (typeof window === 'undefined') return;
-    const savedToken = localStorage.getItem('zoren_session_token');
-    const savedUser = localStorage.getItem('zoren_user_profile');
+    let savedToken: string | null = null;
+    let savedUser: string | null = null;
+    try {
+      savedToken = localStorage.getItem('zoren_session_token');
+      savedUser = localStorage.getItem('zoren_user_profile');
+    } catch {
+      set({ token: null, user: null, isLoadingAuth: false });
+      return;
+    }
 
     if (!savedToken) {
       set({ token: null, user: null, isLoadingAuth: false });
@@ -100,11 +115,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     try {
-      const res = await apiClient.get('/auth/me');
+      const res = await apiClient.get('/auth/me', { timeout: 10000 });
       if (res.data?.success && res.data?.data) {
         const freshUser = res.data.data;
-        localStorage.setItem('zoren_user_profile', JSON.stringify(freshUser));
+        try {
+          localStorage.setItem('zoren_user_profile', JSON.stringify(freshUser));
+        } catch {
+          // ignore
+        }
         set({ token: savedToken, user: freshUser, isLoadingAuth: false });
+      } else {
+        set({ isLoadingAuth: false });
       }
     } catch {
       set({ isLoadingAuth: false });

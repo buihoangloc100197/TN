@@ -42,25 +42,40 @@ export default function SignInPage() {
     try {
       const deviceInfo =
         typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 200) : 'Trình duyệt Web';
-      const res = await apiClient.post('/auth/login', {
-        username: username.trim(),
-        password,
-        deviceInfo,
-      });
+      const res = await apiClient.post(
+        '/auth/login',
+        {
+          username: username.trim(),
+          password,
+          deviceInfo,
+        },
+        { timeout: 15000 }
+      );
 
       if (res.data?.success && res.data?.data) {
         const { sessionToken, user, redirectTo } = res.data.data;
         setSession(sessionToken, user);
-        if (user.vai_tro === 'quan_tri_vien') {
-          router.push('/admin/users');
+        const target =
+          user.vai_tro === 'quan_tri_vien'
+            ? '/admin/users'
+            : redirectTo || '/dashboard';
+        // Dùng hard navigation để tránh kẹt RSC prefetch trên Safari/Chrome/WebView di động
+        if (typeof window !== 'undefined') {
+          window.location.assign(target);
         } else {
-          router.push(redirectTo || '/dashboard');
+          router.push(target);
         }
+        return;
       }
+      setErrorMsg(res.data?.message || 'Đăng nhập không thành công. Vui lòng thử lại.');
     } catch (err: any) {
-      setErrorMsg(
-        err?.response?.data?.message || 'Tên đăng nhập hoặc mật khẩu không chính xác.'
-      );
+      if (err?.code === 'ECONNABORTED') {
+        setErrorMsg('Kết nối máy chủ quá chậm (timeout). Vui lòng kiểm tra mạng và thử lại.');
+      } else {
+        setErrorMsg(
+          err?.response?.data?.message || 'Tên đăng nhập hoặc mật khẩu không chính xác.'
+        );
+      }
     } finally {
       setLoading(false);
     }

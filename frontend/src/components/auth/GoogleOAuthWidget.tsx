@@ -103,13 +103,17 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
           callback: handleGoogleCredentialResponse,
           ux_mode: 'popup',
         });
+        const btnWidth = Math.max(
+          240,
+          Math.min(340, (typeof window !== 'undefined' ? window.innerWidth : 380) - 64)
+        );
         window.google.accounts.id.renderButton(googleBtnContainerRef.current, {
           type: 'standard',
           theme: 'filled_black',
           size: 'large',
           text: mode === 'sign-in' ? 'signin_with' : 'signup_with',
           shape: 'pill',
-          width: 340,
+          width: btnWidth,
           locale: 'vi',
         });
       } catch (e) {

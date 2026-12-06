@@ -1,8 +1,19 @@
 import axios, { InternalAxiosRequestConfig } from 'axios';
 
 // SKILL 10 & SKILL 11: Chỉ giao tiếp qua HTTP RESTful API tới Backend, tuyệt đối không lộ secret hay chạy SQL ở Frontend
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+function resolveApiBaseUrl(): string {
+  const envUrl = (process.env.NEXT_PUBLIC_API_URL || '').trim();
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+    if (!isLocalHost && (!envUrl || envUrl.includes('localhost') || envUrl.includes('127.0.0.1'))) {
+      return 'https://api-zoren.lhutech.click/api/v1';
+    }
+  }
+  return envUrl || 'https://api-zoren.lhutech.click/api/v1';
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
 export const WS_BASE_URL = API_BASE_URL.replace(/\/api\/v1\/?$/, '');
 
 // Hàm sinh UUIDv4 phục vụ SKILL 15 (Idempotency-Key chống gửi trùng request)
@@ -29,7 +40,12 @@ export const apiClient = axios.create({
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     if (typeof window !== 'undefined') {
-      const token = localStorage.getItem('zoren_session_token');
+      let token: string | null = null;
+      try {
+        token = localStorage.getItem('zoren_session_token');
+      } catch {
+        token = null;
+      }
       if (token && config.headers) {
         config.headers.Authorization = `Bearer ${token}`;
       }
