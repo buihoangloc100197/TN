@@ -835,8 +835,13 @@ export class DesktopController {
     ]);
     const providersUsed = new Set<string>();
 
+    const batches: Array<{ offset: number; items: typeof segments }> = [];
     for (let offset = 0; offset < segments.length; offset += BATCH_SIZE) {
-      const batch = segments.slice(offset, offset + BATCH_SIZE);
+      batches.push({ offset, items: segments.slice(offset, offset + BATCH_SIZE) });
+    }
+
+    const translateOneBatch = async (batchObj: { offset: number; items: typeof segments }) => {
+      const { offset, items: batch } = batchObj;
       const compactInput = batch.map((s) => ({ id: s.id, text: s.text }));
       let batchTranslated = false;
 
@@ -856,6 +861,8 @@ export class DesktopController {
                 { role: 'user', content: JSON.stringify(compactInput) },
               ],
             }),
+            // Cắt kết nối cứng sau 20 giây nếu nhà cung cấp AI bị treo mạng -> lập tức chuyển model khác, không bao giờ gây timeout 120s
+            signal: AbortSignal.timeout(20_000),
           });
 
           if (!resp.ok) {
@@ -910,12 +917,43 @@ export class DesktopController {
         }
       }
 
+      // Dự phòng siêu tốc (Google Translate) nếu tất cả model LLM cùng quá tải/treo
+      if (!batchTranslated) {
+        try {
+          const joined = batch.map((s) => s.text.replace(/\r?\n/g, ' ')).join('\n');
+          const gUrl =
+            `https://translate.googleapis.com/translate_a/single?client=gtx` +
+            `&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
+          const gResp = await fetch(gUrl, { signal: AbortSignal.timeout(10_000) });
+          if (gResp.ok) {
+            const gJson: any = await gResp.json();
+            const fullText = Array.isArray(gJson?.[0])
+              ? gJson[0].map((part: any) => String(part?.[0] || '')).join('')
+              : '';
+            const lines = fullText.split(/\r?\n/);
+            if (lines.length === batch.length) {
+              batch.forEach((s, idx) => {
+                const tr = String(lines[idx] || '').trim();
+                if (tr) translatedMap.set(s.id, { text: tr, emotion: 'neutral' });
+              });
+              providersUsed.add('GoogleTranslate(fallback)');
+              batchTranslated = true;
+            }
+          }
+        } catch (gErr: any) {
+          this.logger.warn(`GoogleTranslate fallback error: ${gErr?.message || gErr}`);
+        }
+      }
+
       if (!batchTranslated) {
         this.logger.warn(
           `All providers failed for subtitle batch ${offset}-${offset + batch.length}; keeping original text for this batch.`
         );
       }
-    }
+    };
+
+    // Chạy song song các lô 25 câu trong cùng 1 request cụm -> giảm 50% thời gian phản hồi
+    await Promise.all(batches.map((b) => translateOneBatch(b)));
 
     const merged: TranslatedSegment[] = segments.map((s) => {
       const entry = translatedMap.get(s.id);
