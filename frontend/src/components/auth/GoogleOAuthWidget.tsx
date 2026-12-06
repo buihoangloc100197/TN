@@ -74,6 +74,36 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
   const [submittingModal, setSubmittingModal] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [isTriggerRollbackError, setIsTriggerRollbackError] = useState(false);
+  const [inAppBrowserName, setInAppBrowserName] = useState<string | null>(null);
+  const [isAndroidDevice, setIsAndroidDevice] = useState(false);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    const ua = navigator.userAgent || '';
+    setIsAndroidDevice(/Android/i.test(ua));
+    if (/Zalo/i.test(ua)) setInAppBrowserName('Zalo');
+    else if (/FBAN|FBAV|Messenger/i.test(ua)) setInAppBrowserName('Facebook / Messenger');
+    else if (/Instagram/i.test(ua)) setInAppBrowserName('Instagram');
+    else if (/TikTok|musical_ly/i.test(ua)) setInAppBrowserName('TikTok');
+    else if (/Line\//i.test(ua)) setInAppBrowserName('LINE');
+    else if (/; wv\)/i.test(ua)) setInAppBrowserName('trình duyệt nhúng');
+  }, []);
+
+  const handleOpenInExternalBrowser = () => {
+    if (typeof window === 'undefined') return;
+    const url = window.location.href;
+    if (isAndroidDevice) {
+      const stripped = url.replace(/^https?:\/\//i, '');
+      window.location.href = `intent://${stripped}#Intent;scheme=https;package=com.android.chrome;end`;
+    } else if (navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+      addToast({
+        type: 'info',
+        title: 'Đã sao chép đường dẫn',
+        description: 'Hãy dán vào Safari hoặc Chrome để đăng nhập Google.',
+      });
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -93,7 +123,7 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
   }, []);
 
   useEffect(() => {
-    if (!googleClientId || typeof window === 'undefined') return;
+    if (!googleClientId || inAppBrowserName || typeof window === 'undefined') return;
 
     const initializeGsi = () => {
       if (!window.google?.accounts?.id || !googleBtnContainerRef.current) return;
@@ -310,17 +340,44 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
         </div>
       )}
 
-      <div className="flex flex-col items-center space-y-2">
-        <div
-          ref={googleBtnContainerRef}
-          className="zoren-google-btn-wrap w-full flex justify-center min-h-[44px]"
-        />
-        {loadingVerify && (
-          <p className="text-xs text-violet-300">
-            Đang xác thực tài khoản Google...
-          </p>
-        )}
-      </div>
+      {inAppBrowserName ? (
+        <div className="rounded-2xl bg-amber-950/50 border border-amber-400/35 p-4 space-y-3 text-xs text-amber-100">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 leading-relaxed">
+              <p className="font-semibold text-amber-200">
+                Google chặn đăng nhập trong trình duyệt nhúng của {inAppBrowserName}
+              </p>
+              <p className="text-amber-100/85">
+                Để không bị màn hình trắng, hãy bấm nút bên dưới mở bằng{' '}
+                <strong>{isAndroidDevice ? 'Chrome' : 'Safari / Chrome'}</strong>{' '}
+                (hoặc bấm dấu <strong>⋮</strong> góc trên phải → <strong>Mở bằng trình duyệt</strong>). Bạn vẫn có thể đăng nhập bằng <strong>Tên đăng nhập &amp; Mật khẩu</strong> ngay phía trên.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleOpenInExternalBrowser}
+            className="w-full py-2.5 px-4 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs transition-colors"
+          >
+            {isAndroidDevice
+              ? 'Mở bằng Google Chrome ngay'
+              : 'Sao chép đường dẫn để mở bằng Safari / Chrome'}
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-col items-center space-y-2">
+          <div
+            ref={googleBtnContainerRef}
+            className="zoren-google-btn-wrap w-full flex justify-center min-h-[44px]"
+          />
+          {loadingVerify && (
+            <p className="text-xs text-violet-300">
+              Đang xác thực tài khoản Google...
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Hộp thoại chọn hoặc tạo tài khoản độc lập từ Google */}
       {verifiedData && (
