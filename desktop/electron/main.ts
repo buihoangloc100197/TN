@@ -1231,9 +1231,9 @@ ipcMain.handle(
         : '';
       const combinedVf = [scaleFilter, subFilter].filter(Boolean).join(',');
 
-      // Tỷ lệ hòa trộn âm thanh: 65% giọng lồng tiếng AI (input 1) + 35% âm thanh bản gốc (input 0)
+      // Tỷ lệ hòa trộn âm thanh chuẩn phòng thu: Giọng lồng tiếng AI nổi bật rõ nét (boost 1.55x + dynaudnorm + limiter) + âm nền gốc dịu nhẹ 14%
       const audioMixFilter =
-        '[0:a]volume=0.35[orig];[1:a]aresample=48000,volume=0.65[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]';
+        '[0:a]volume=0.14[orig];[1:a]aresample=48000,dynaudnorm=f=150:g=15:p=0.92,volume=1.55[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]';
 
       if (hasDubTrack && combinedVf) {
         await runFfmpegWithProgress(

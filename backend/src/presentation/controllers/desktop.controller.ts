@@ -955,6 +955,55 @@ export class DesktopController {
     // Chạy song song các lô 25 câu trong cùng 1 request cụm -> giảm 50% thời gian phản hồi
     await Promise.all(batches.map((b) => translateOneBatch(b)));
 
+    // Kiểm tra hậu kỳ: Bắt buộc dịch nốt mọi câu bị sót hoặc vẫn còn ký tự Trung/Nhật/Hàn khi đích là tiếng Việt
+    const cjkRegex = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+    const leftoverSegments = segments.filter((s) => {
+      const entry = translatedMap.get(s.id);
+      if (!entry || !entry.text.trim()) return true;
+      if (targetLang === 'vi' && cjkRegex.test(entry.text)) return true;
+      return false;
+    });
+
+    if (leftoverSegments.length > 0) {
+      this.logger.warn(
+        `Cleaning up ${leftoverSegments.length} untranslated/CJK lines via per-line GoogleTranslate fallback`
+      );
+      const CLEANUP_CONCURRENCY = 5;
+      let cleanIdx = 0;
+      const cleanupWorkers = Array.from(
+        { length: Math.min(CLEANUP_CONCURRENCY, leftoverSegments.length) },
+        async () => {
+          while (cleanIdx < leftoverSegments.length) {
+            const seg = leftoverSegments[cleanIdx++];
+            try {
+              const gUrl =
+                `https://translate.googleapis.com/translate_a/single?client=gtx` +
+                `&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(seg.text)}`;
+              const gResp = await fetch(gUrl, { signal: AbortSignal.timeout(8_000) });
+              if (gResp.ok) {
+                const gJson: any = await gResp.json();
+                const tr = Array.isArray(gJson?.[0])
+                  ? gJson[0].map((part: any) => String(part?.[0] || '')).join('').trim()
+                  : '';
+                if (tr) {
+                  const prev = translatedMap.get(seg.id);
+                  translatedMap.set(seg.id, {
+                    text: tr,
+                    speaker: prev?.speaker,
+                    emotion: prev?.emotion || 'neutral',
+                  });
+                  providersUsed.add('GoogleTranslate(cleanup)');
+                }
+              }
+            } catch {
+              // ignore individual line cleanup error
+            }
+          }
+        }
+      );
+      await Promise.all(cleanupWorkers);
+    }
+
     const merged: TranslatedSegment[] = segments.map((s) => {
       const entry = translatedMap.get(s.id);
       return {
