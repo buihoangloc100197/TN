@@ -100,8 +100,16 @@ export function middleware(request: NextRequest) {
     request.headers.get('host') ||
     ''
   ).toLowerCase();
-  if (host.startsWith('adzoren.') && request.nextUrl.pathname === '/') {
-    return NextResponse.redirect(new URL('/admin/users', request.url));
+  if (host.startsWith('adzoren.')) {
+    const p = request.nextUrl.pathname;
+    const allowedOnAdminDomain =
+      p === '/sign-in' ||
+      p === '/forgot-password' ||
+      p === '/verify-otp' ||
+      p.startsWith('/admin');
+    if (!allowedOnAdminDomain) {
+      return NextResponse.redirect(new URL('/admin/users', request.url));
+    }
   }
 
   const isDev = process.env.NODE_ENV === 'development';

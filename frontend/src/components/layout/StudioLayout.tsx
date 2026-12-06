@@ -78,10 +78,19 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
   const isAdminAccount = user?.vai_tro === 'quan_tri_vien';
 
   useEffect(() => {
+    const onAdminDomain =
+      typeof window !== 'undefined' &&
+      window.location.hostname.toLowerCase().startsWith('adzoren.');
+
     if (!isLoadingAuth && !user) {
       router.push('/sign-in');
-    } else if (!isLoadingAuth && user && requireAdmin && user.vai_tro !== 'quan_tri_vien') {
-      router.push('/dashboard');
+    } else if (!isLoadingAuth && user && (requireAdmin || onAdminDomain) && user.vai_tro !== 'quan_tri_vien') {
+      if (onAdminDomain && typeof window !== 'undefined') {
+        clearSession();
+        window.location.replace('https://zoren.lhutech.click/dashboard');
+      } else {
+        router.push('/dashboard');
+      }
     } else if (!isLoadingAuth && user && user.vai_tro === 'quan_tri_vien') {
       const restrictedForAdmin = [
         '/dashboard',
@@ -96,7 +105,7 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
         router.replace('/admin/users');
       }
     }
-  }, [isLoadingAuth, user, requireAdmin, pathname, router]);
+  }, [isLoadingAuth, user, requireAdmin, pathname, router, clearSession]);
 
   const handleLogout = () => { clearSession(); router.push('/sign-in'); };
 

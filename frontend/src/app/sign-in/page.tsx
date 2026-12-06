@@ -19,9 +19,11 @@ export default function SignInPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [kickAlert, setKickAlert] = useState<string | null>(null);
+  const [isAdminDomain, setIsAdminDomain] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
+      setIsAdminDomain(window.location.hostname.toLowerCase().startsWith('adzoren.'));
       const msg =
         sessionStorage.getItem('zoren_session_kick_alert') ||
         sessionStorage.getItem('motive_session_kick_alert');
@@ -54,6 +56,21 @@ export default function SignInPage() {
 
       if (res.data?.success && res.data?.data) {
         const { sessionToken, user, redirectTo } = res.data.data;
+        if (isAdminDomain && user.vai_tro !== 'quan_tri_vien') {
+          try {
+            await apiClient.post(
+              '/auth/logout',
+              {},
+              { headers: { Authorization: `Bearer ${sessionToken}` } }
+            );
+          } catch {
+            // Bỏ qua lỗi mạng khi hủy phiên không hợp lệ
+          }
+          setErrorMsg(
+            'Cổng adzoren chỉ dành riêng cho Quản trị viên (Admin). Tài khoản khách hàng vui lòng đăng nhập tại https://zoren.lhutech.click/sign-in.'
+          );
+          return;
+        }
         setSession(sessionToken, user);
         const target =
           user.vai_tro === 'quan_tri_vien'
@@ -82,17 +99,22 @@ export default function SignInPage() {
   };
 
   return (
-    <AuthShell backHref="/" backLabel="Trang chủ">
+    <AuthShell
+      backHref={isAdminDomain ? 'https://zoren.lhutech.click' : '/'}
+      backLabel={isAdminDomain ? 'Về trang khách hàng' : 'Trang chủ'}
+    >
       <div className="space-y-2">
         <Badge variant="violet" className="text-[11px]">
           <Sparkles className="w-3 h-3" />
-          ZOREN Studio Access
+          {isAdminDomain ? 'Cổng Quản Trị Viên (Admin Only)' : 'ZOREN Studio Access'}
         </Badge>
         <h1 className="text-2xl font-bold text-white tracking-tight">
-          Đăng nhập tài khoản
+          {isAdminDomain ? 'Đăng nhập Quản trị viên' : 'Đăng nhập tài khoản'}
         </h1>
         <p className="text-sm text-zinc-400">
-          Truy cập vào không gian làm việc chuyển ngữ video của bạn.
+          {isAdminDomain
+            ? 'Khu vực quản trị nội bộ — chỉ tài khoản Quản trị viên mới được phép truy cập.'
+            : 'Truy cập vào không gian làm việc chuyển ngữ video của bạn.'}
         </p>
       </div>
 
@@ -166,12 +188,24 @@ export default function SignInPage() {
 
       <Separator />
 
-      <div className="flex items-center justify-between text-sm text-zinc-400">
-        <span>Chưa có tài khoản?</span>
-        <Link href="/sign-up" className="text-violet-400 hover:text-violet-300 font-semibold transition-colors">
-          Đăng ký ngay →
-        </Link>
-      </div>
+      {isAdminDomain ? (
+        <div className="flex items-center justify-between text-xs text-zinc-400">
+          <span>Bạn là khách hàng?</span>
+          <a
+            href="https://zoren.lhutech.click/sign-in"
+            className="text-cyan-400 hover:text-cyan-300 font-semibold transition-colors"
+          >
+            Đăng nhập tại zoren.lhutech.click →
+          </a>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between text-sm text-zinc-400">
+          <span>Chưa có tài khoản?</span>
+          <Link href="/sign-up" className="text-violet-400 hover:text-violet-300 font-semibold transition-colors">
+            Đăng ký ngay →
+          </Link>
+        </div>
+      )}
     </AuthShell>
   );
 }

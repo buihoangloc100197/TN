@@ -253,7 +253,7 @@ export function PublicNavbar({ transparent = false }: { transparent?: boolean })
             <>
               <Link
                 href="/sign-in"
-                className="hidden sm:inline-flex px-4 py-2 rounded-full text-sm font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-all"
+                className="inline-flex items-center px-3.5 sm:px-4 py-2 rounded-full border border-white/20 bg-white/[0.06] hover:bg-white/[0.12] text-xs sm:text-sm font-semibold text-white transition-all whitespace-nowrap"
               >
                 Đăng nhập
               </Link>
@@ -261,10 +261,11 @@ export function PublicNavbar({ transparent = false }: { transparent?: boolean })
                 href={DESKTOP_RELEASE.downloadUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 text-sm font-bold transition-all shadow-[0_6px_22px_-6px_rgba(34,211,238,0.65)]"
+                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 text-xs sm:text-sm font-bold transition-all shadow-[0_6px_22px_-6px_rgba(34,211,238,0.65)] whitespace-nowrap"
               >
-                <Download className="w-4 h-4" />
-                <span>Tải App (.exe)</span>
+                <Download className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Tải App (.exe)</span>
+                <span className="sm:hidden">Tải App</span>
               </a>
             </>
           )}

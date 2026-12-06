@@ -232,6 +232,24 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
 
       if (res.data?.success && res.data?.data) {
         const { sessionToken, user, redirectTo } = res.data.data;
+        const onAdminDomain =
+          typeof window !== 'undefined' &&
+          window.location.hostname.toLowerCase().startsWith('adzoren.');
+        if (onAdminDomain && user.vai_tro !== 'quan_tri_vien') {
+          try {
+            await apiClient.post(
+              '/auth/logout',
+              {},
+              { headers: { Authorization: `Bearer ${sessionToken}` } }
+            );
+          } catch {
+            // Bỏ qua lỗi mạng khi hủy phiên không hợp lệ
+          }
+          setModalError(
+            'Cổng adzoren chỉ dành riêng cho Quản trị viên (Admin). Tài khoản khách hàng vui lòng đăng nhập tại https://zoren.lhutech.click.'
+          );
+          return;
+        }
         setSession(sessionToken, user);
         addToast({
           type: 'success',
@@ -239,10 +257,12 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
           description: `Chào mừng ${user.ho_ten || user.ten_dang_nhap} quay trở lại.`,
         });
         setVerifiedData(null);
-        if (user.vai_tro === 'quan_tri_vien') {
-          router.push('/admin/users');
+        const target =
+          user.vai_tro === 'quan_tri_vien' ? '/admin/users' : redirectTo || '/dashboard';
+        if (typeof window !== 'undefined') {
+          window.location.assign(target);
         } else {
-          router.push(redirectTo || '/dashboard');
+          router.push(target);
         }
       }
     } catch (err: any) {
@@ -257,6 +277,16 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
   const handleRegisterIndependentAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!verifiedData) return;
+
+    const onAdminDomain =
+      typeof window !== 'undefined' &&
+      window.location.hostname.toLowerCase().startsWith('adzoren.');
+    if (onAdminDomain) {
+      setModalError(
+        'Không thể đăng ký tài khoản khách hàng tại cổng Quản trị viên. Vui lòng đăng ký tại https://zoren.lhutech.click/sign-up.'
+      );
+      return;
+    }
 
     setModalError(null);
     setIsTriggerRollbackError(false);
