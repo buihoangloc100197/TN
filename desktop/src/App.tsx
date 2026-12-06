@@ -88,6 +88,14 @@ export const App: React.FC = () => {
             version: payload.version,
             percent: 100,
           });
+        } else if (payload.status === 'error') {
+          setUpdateBanner((prev) =>
+            prev.status === 'available' || prev.status === 'downloading'
+              ? {
+                  status: 'idle',
+                }
+              : prev
+          );
         }
       });
       cleanups.push(unsubUpdate);

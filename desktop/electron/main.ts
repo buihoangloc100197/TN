@@ -812,20 +812,28 @@ function setupAutoUpdater(): void {
 
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  // Tắt tải chênh lệch (.blockmap) vì app Windows chưa ký số dễ kẹt/lỗi checksum -> tải trực tiếp 1 luồng ổn định
+  (autoUpdater as any).disableDifferentialDownload = true;
+
+  let isBusyUpdating = false;
+  let isDownloaded = false;
 
   autoUpdater.on('checking-for-update', () => {
     sendUpdateStatus({ status: 'checking' });
   });
 
   autoUpdater.on('update-available', (info) => {
+    isBusyUpdating = true;
     sendUpdateStatus({ status: 'available', version: info?.version });
   });
 
   autoUpdater.on('update-not-available', () => {
+    isBusyUpdating = false;
     sendUpdateStatus({ status: 'not-available' });
   });
 
   autoUpdater.on('download-progress', (progressObj) => {
+    isBusyUpdating = true;
     sendUpdateStatus({
       status: 'downloading',
       percent: Math.round(progressObj?.percent || 0),
@@ -833,23 +841,28 @@ function setupAutoUpdater(): void {
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    isBusyUpdating = false;
+    isDownloaded = true;
     sendUpdateStatus({ status: 'downloaded', version: info?.version });
   });
 
   autoUpdater.on('error', (err) => {
+    isBusyUpdating = false;
     sendUpdateStatus({
       status: 'error',
       message: err?.message || 'Không thể kiểm tra cập nhật.',
     });
   });
 
-  // Tự động kiểm tra bản mới sau 4 giây kể từ khi mở App và lặp lại mỗi 3 phút khi đang mở
-  setTimeout(() => {
+  const safeCheck = () => {
+    // KHÔNG bao giờ kiểm tra lại khi đang tải dở hoặc đã tải xong (tránh ngắt luồng tải 200MB giữa chừng!)
+    if (isBusyUpdating || isDownloaded) return;
     autoUpdater.checkForUpdates().catch(() => {});
-  }, 4000);
-  setInterval(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
-  }, 3 * 60 * 1000);
+  };
+
+  // Tự động kiểm tra bản mới sau 4 giây kể từ khi mở App và lặp lại mỗi 10 phút khi rảnh
+  setTimeout(safeCheck, 4000);
+  setInterval(safeCheck, 10 * 60 * 1000);
 }
 
 ipcMain.handle('zoren:check-updates', async () => {

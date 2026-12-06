@@ -1,6 +1,6 @@
 export const DESKTOP_RELEASE = {
   appName: 'ZOREN Studio',
-  version: '2.8.7',
+  version: '2.8.8',
   platform: 'Windows',
   installerName: 'ZOREN-Studio-Setup.exe',
   downloadUrl:
