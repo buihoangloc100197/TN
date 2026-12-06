@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   App as AntdApp,
   Button,
@@ -71,6 +71,7 @@ export const BillingPage: React.FC = () => {
 
   const [packages, setPackages] = useState<PricingPackage[]>(FALLBACK_PACKAGES);
   const [loadingOrder, setLoadingOrder] = useState(false);
+  const buyingLockRef = useRef(false);
   const [qrModal, setQrModal] = useState<{
     open: boolean;
     paid?: boolean;
@@ -147,6 +148,8 @@ export const BillingPage: React.FC = () => {
   }, [qrModal.open, qrModal.paid, qrModal.orderCode, qrModal.checkoutToken, refreshProfile, updateRemainingMinutes, message]);
 
   const handleBuyPackage = async (pkg: PricingPackage) => {
+    if (buyingLockRef.current) return;
+    buyingLockRef.current = true;
     setLoadingOrder(true);
     try {
       const res = await apiClient.post('/payments/create-checkout', {
@@ -177,6 +180,7 @@ export const BillingPage: React.FC = () => {
           'Máy chủ thanh toán chưa sẵn sàng. Vui lòng thử lại sau.'
       );
     } finally {
+      buyingLockRef.current = false;
       setLoadingOrder(false);
     }
   };

@@ -307,6 +307,7 @@ export const BatchFolderPage: React.FC<{
           durationSec: aiData.actualDurationSec || item.durationSec,
           apiBaseUrl: API_BASE_URL,
           authToken: token || undefined,
+          jobToken,
           segments: aiData.segments || [],
         });
 

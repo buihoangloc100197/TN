@@ -353,7 +353,7 @@ async function synthesizeCloudTtsTrack(
   voiceGender: 'auto' | 'female' | 'male',
   totalDurationSec: number,
   outWavPath: string,
-  cloudApi?: { apiBaseUrl?: string; authToken?: string }
+  cloudApi?: { apiBaseUrl?: string; authToken?: string; jobToken?: string }
 ): Promise<number> {
   const validSegments = (segments || []).filter(
     (s) => s.translatedText && s.translatedText.trim().length > 0
@@ -369,7 +369,9 @@ async function synthesizeCloudTtsTrack(
 
   let completed = 0;
   let synthesizedCount = 0;
-  let elevenLabsActive = Boolean(cloudApi?.apiBaseUrl && cloudApi?.authToken);
+  let elevenLabsActive = Boolean(
+    cloudApi?.apiBaseUrl && cloudApi?.authToken && cloudApi?.jobToken
+  );
   let elevenLabsUsedCount = 0;
   const CONCURRENCY = elevenLabsActive ? 3 : 5;
 
@@ -398,6 +400,7 @@ async function synthesizeCloudTtsTrack(
                 Authorization: `Bearer ${cloudApi.authToken}`,
               },
               body: JSON.stringify({
+                jobToken: cloudApi.jobToken,
                 text: cleanText,
                 speaker: effectiveSpeaker,
                 emotion: seg.emotion || 'neutral',
@@ -1142,6 +1145,7 @@ ipcMain.handle(
       durationSec?: number;
       apiBaseUrl?: string;
       authToken?: string;
+      jobToken?: string;
       segments: Array<{
         id: number;
         start: number;
@@ -1197,7 +1201,11 @@ ipcMain.handle(
           args.voiceGender || 'auto',
           totalSec,
           tempDubWavPath,
-          { apiBaseUrl: args.apiBaseUrl, authToken: args.authToken }
+          {
+            apiBaseUrl: args.apiBaseUrl,
+            authToken: args.authToken,
+            jobToken: args.jobToken,
+          }
         );
         hasDubTrack = count > 0 && fs.existsSync(tempDubWavPath);
       }

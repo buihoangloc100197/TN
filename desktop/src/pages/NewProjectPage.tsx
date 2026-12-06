@@ -158,6 +158,7 @@ export const NewProjectPage: React.FC<{
   const [currentActionText, setCurrentActionText] = useState('');
   const lastLogEmitRef = useRef<number>(0);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const processingLockRef = useRef<boolean>(false);
 
   const pushLog = useCallback((text: string, level: 'info' | 'success' | 'error' = 'info') => {
     setLastHeartbeatAt(Date.now());
@@ -294,6 +295,7 @@ export const NewProjectPage: React.FC<{
   };
 
   const handleStartProcessing = async () => {
+    if (processingLockRef.current) return;
     if (!selectedFile) {
       message.warning('Vui lòng chọn video trước khi tiếp tục.');
       return;
@@ -307,6 +309,7 @@ export const NewProjectPage: React.FC<{
       return;
     }
 
+    processingLockRef.current = true;
     setProcessError(null);
     setSubSteps(createInitialSubSteps());
     setActivityLogs([]);
@@ -504,6 +507,7 @@ export const NewProjectPage: React.FC<{
         durationSec: aiData.actualDurationSec || durationSec,
         apiBaseUrl: API_BASE_URL,
         authToken: token || undefined,
+        jobToken,
         segments: aiData.segments || [],
       });
       setOutputFilePath(rendered.outputVideoPath);
@@ -583,6 +587,8 @@ export const NewProjectPage: React.FC<{
       );
       pushLog(`Lỗi: ${errMsg}`, 'error');
       message.error(errMsg);
+    } finally {
+      processingLockRef.current = false;
     }
   };
 

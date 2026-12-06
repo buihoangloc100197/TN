@@ -69,8 +69,24 @@ const LANG_NAMES: Record<string, string> = {
 @Controller()
 export class DesktopController {
   private readonly logger = new Logger(DesktopController.name);
-  private readonly committedJobIds = new Set<string>();
   private readonly ephemeralSecret = crypto.randomBytes(32).toString('hex');
+  private commitTableEnsured = false;
+
+  private async ensureCommitLockTable(): Promise<void> {
+    if (this.commitTableEnsured) return;
+    await this.spExecutor.executeSp(`
+      IF OBJECT_ID(N'dbo.desktop_job_da_quyet_toan', N'U') IS NULL
+      BEGIN
+        CREATE TABLE dbo.desktop_job_da_quyet_toan (
+          job_id NVARCHAR(80) NOT NULL PRIMARY KEY,
+          ma_nguoi_dung NVARCHAR(64) NOT NULL,
+          so_phut_da_tru INT NOT NULL,
+          ngay_tao DATETIME2 NOT NULL DEFAULT GETUTCDATE()
+        );
+      END
+    `);
+    this.commitTableEnsured = true;
+  }
 
   constructor(
     private readonly spExecutor: SpExecutorService,
@@ -397,7 +413,12 @@ export class DesktopController {
   @Post('desktop/ai/tts-line')
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
-  async synthesizeElevenLabsLine(@Body() body: any) {
+  async synthesizeElevenLabsLine(@Body() body: any, @Req() req: any) {
+    const userId = req.user.ma_nguoi_dung;
+    // Bắt buộc có jobToken hợp lệ (đã kiểm tra đủ số dư phút) + rate-limit để chặn spam rút cạn ElevenLabs credit
+    this.verifyJobToken(String(body?.jobToken || ''), userId);
+    this.securityService.checkRateLimit(`desktop_tts:${userId}`, 180, 60);
+
     const apiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
     const text = String(body?.text || '').trim().slice(0, 1000);
     if (!apiKey || !text) {
@@ -484,7 +505,30 @@ export class DesktopController {
     const userId = req.user.ma_nguoi_dung;
     const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
 
-    if (this.committedJobIds.has(job.jobId)) {
+    const minutesToDeduct = Math.max(
+      1,
+      Number(body?.actualMinutes || job.minutesReserved)
+    );
+
+    // Khóa nguyên tử cấp SQL Server PRIMARY KEY để chống trừ phút trùng
+    // khi bấm 2 lần cách nhau 0.001 giây hoặc sau khi Backend restart/redeploy
+    await this.ensureCommitLockTable();
+    const lockRows = await this.spExecutor.executeSp(
+      `BEGIN TRY
+         INSERT INTO dbo.desktop_job_da_quyet_toan (job_id, ma_nguoi_dung, so_phut_da_tru)
+         VALUES (@0, @1, @2);
+         SELECT 1 AS acquired;
+       END TRY
+       BEGIN CATCH
+         IF ERROR_NUMBER() IN (2627, 2601)
+           SELECT 0 AS acquired;
+         ELSE
+           THROW;
+       END CATCH`,
+      [job.jobId, String(userId), minutesToDeduct]
+    );
+
+    if (Number(lockRows?.[0]?.acquired ?? 0) !== 1) {
       const profileRows = await this.spExecutor.executeSp(
         `EXEC dbo.sp_lay_thong_tin_ho_so_nguoi_dung @ma_nguoi_dung = @0`,
         [userId]
@@ -495,11 +539,6 @@ export class DesktopController {
         data: { remainingMinutes: Number(profileRows?.[0]?.so_phut_con_lai ?? 0) },
       };
     }
-
-    const minutesToDeduct = Math.max(
-      1,
-      Number(body?.actualMinutes || job.minutesReserved)
-    );
 
     await this.spExecutor.executeSp(
       `UPDATE dbo.han_muc_nguoi_dung
@@ -541,11 +580,6 @@ export class DesktopController {
       this.logger.warn(
         `Could not insert desktop video into dbo.du_an_video: ${syncErr?.message || syncErr}`
       );
-    }
-
-    this.committedJobIds.add(job.jobId);
-    if (this.committedJobIds.size > 5000) {
-      this.committedJobIds.clear();
     }
 
     await this.spExecutor.writeAuditLog({

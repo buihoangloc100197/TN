@@ -17,7 +17,10 @@ import {
 import * as crypto from 'crypto';
 import { Response } from 'express';
 import { SpExecutorService } from '../../infrastructure/database/sp-executor.service';
-import { SingleSessionGuard } from '../../infrastructure/security/security.guard';
+import {
+  SecurityResiliencyService,
+  SingleSessionGuard,
+} from '../../infrastructure/security/security.guard';
 
 interface TiktokStatePayload {
   userId: string;
@@ -31,7 +34,41 @@ export class TiktokController {
   private readonly ephemeralSecret = crypto.randomBytes(32).toString('hex');
   private tableEnsured = false;
 
-  constructor(private readonly spExecutor: SpExecutorService) {}
+  constructor(
+    private readonly spExecutor: SpExecutorService,
+    private readonly securityService: SecurityResiliencyService
+  ) {}
+
+  private deriveAesKey(): Buffer {
+    return crypto.createHash('sha256').update(this.getSigningSecret()).digest();
+  }
+
+  private encryptSecretToken(plain: string): string {
+    if (!plain) return '';
+    if (plain.startsWith('enc:v1:')) return plain;
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.deriveAesKey(), iv);
+    const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `enc:v1:${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
+  }
+
+  private decryptSecretToken(stored: string): string {
+    if (!stored) return '';
+    if (!stored.startsWith('enc:v1:')) return stored; // Tương thích ngược với token cũ chưa mã hóa
+    try {
+      const parts = stored.slice('enc:v1:'.length).split('.');
+      if (parts.length !== 3) return '';
+      const iv = Buffer.from(parts[0], 'base64url');
+      const tag = Buffer.from(parts[1], 'base64url');
+      const data = Buffer.from(parts[2], 'base64url');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', this.deriveAesKey(), iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    } catch {
+      return '';
+    }
+  }
 
   private getClientKey(): string {
     return (process.env.TIKTOK_CLIENT_KEY || '').trim();
@@ -128,16 +165,25 @@ export class TiktokController {
       });
     }
 
+    const decryptedAccess = this.decryptSecretToken(String(row.access_token || ''));
+    const decryptedRefresh = this.decryptSecretToken(String(row.refresh_token || ''));
+    if (!decryptedAccess) {
+      throw new BadRequestException({
+        errorCode: 'TIKTOK_TOKEN_INVALID',
+        message: 'Phiên kết nối TikTok đã hết hạn. Vui lòng kết nối lại kênh TikTok.',
+      });
+    }
+
     const expiresAt = row.expires_at ? new Date(row.expires_at).getTime() : 0;
     const needsRefresh = Date.now() > expiresAt - 5 * 60 * 1000;
 
-    if (needsRefresh && row.refresh_token && this.getClientKey() && this.getClientSecret()) {
+    if (needsRefresh && decryptedRefresh && this.getClientKey() && this.getClientSecret()) {
       try {
         const body = new URLSearchParams({
           client_key: this.getClientKey(),
           client_secret: this.getClientSecret(),
           grant_type: 'refresh_token',
-          refresh_token: String(row.refresh_token),
+          refresh_token: decryptedRefresh,
         });
         const resp = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
           method: 'POST',
@@ -149,6 +195,8 @@ export class TiktokController {
           const nextExpires = new Date(
             Date.now() + Number(data.expires_in || 86400) * 1000
           );
+          const freshAccess = String(data.access_token);
+          const freshRefresh = String(data.refresh_token || decryptedRefresh);
           await this.spExecutor.executeSp(
             `UPDATE dbo.lien_ket_tiktok
              SET access_token = @0,
@@ -158,15 +206,15 @@ export class TiktokController {
                  ngay_cap_nhat = GETDATE()
              WHERE ma_nguoi_dung = @4`,
             [
-              String(data.access_token),
-              String(data.refresh_token || row.refresh_token),
+              this.encryptSecretToken(freshAccess),
+              this.encryptSecretToken(freshRefresh),
               String(data.scope || row.scope || ''),
               nextExpires,
               userId,
             ]
           );
           return {
-            accessToken: String(data.access_token),
+            accessToken: freshAccess,
             openId: String(row.tiktok_open_id),
             displayName: String(row.display_name || 'Kênh TikTok'),
             scope: String(data.scope || row.scope || ''),
@@ -178,7 +226,7 @@ export class TiktokController {
     }
 
     return {
-      accessToken: String(row.access_token),
+      accessToken: decryptedAccess,
       openId: String(row.tiktok_open_id),
       displayName: String(row.display_name || 'Kênh TikTok'),
       scope: String(row.scope || ''),
@@ -324,8 +372,8 @@ export class TiktokController {
           openId,
           displayName,
           avatarUrl,
-          accessToken,
-          refreshToken,
+          this.encryptSecretToken(accessToken),
+          this.encryptSecretToken(refreshToken),
           scope,
           expiresAt,
         ]
@@ -645,7 +693,12 @@ export class TiktokController {
   @Post('tiktok/generate-caption')
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
-  async generateAlgorithmCaption(@Body() body: any) {
+  async generateAlgorithmCaption(@Body() body: any, @Req() req: any) {
+    this.securityService.checkRateLimit(
+      `tiktok_caption:${req.user.ma_nguoi_dung}`,
+      15,
+      60
+    );
     const title = String(body?.title || '').trim().slice(0, 200);
     const transcriptSample = String(body?.transcriptSample || '')
       .trim()

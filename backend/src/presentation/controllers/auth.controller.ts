@@ -332,8 +332,9 @@ export class AuthAndUsersController {
     };
   }
 
-  // Tra cứu danh sách các tài khoản độc lập thuộc cùng 1 địa chỉ Email (Tối đa 2 TK/Email)
+  // Tra cứu danh sách tài khoản theo Email (chỉ dành cho Quản trị viên — chống User Enumeration công khai)
   @Post('auth/accounts-by-email')
+  @UseGuards(SingleSessionGuard, AdminRoleGuard)
   @HttpCode(HttpStatus.OK)
   async getAccountsByEmail(@Body() body: any, @Req() req: any) {
     const ip = req.ip || '127.0.0.1';
@@ -720,6 +721,9 @@ export class AuthAndUsersController {
   @Post('auth/reset-password-otp')
   @HttpCode(HttpStatus.OK)
   async resetPasswordWithOtp(@Body() body: any, @Req() req: any) {
+    const ip = req.ip || '127.0.0.1';
+    this.securityService.checkRateLimit(`reset_otp:${ip}`, 10, 300);
+
     const { email, username, otpCode, newPassword } = body || {};
     if (!email || !otpCode || !newPassword) {
       throw new BadRequestException({

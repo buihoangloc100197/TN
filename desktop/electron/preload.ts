@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     durationSec?: number;
     apiBaseUrl?: string;
     authToken?: string;
+    jobToken?: string;
     segments: Array<{
       id: number;
       start: number;
