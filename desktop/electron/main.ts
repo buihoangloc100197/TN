@@ -373,7 +373,7 @@ async function synthesizeCloudTtsTrack(
     cloudApi?.apiBaseUrl && cloudApi?.authToken && cloudApi?.jobToken
   );
   let elevenLabsUsedCount = 0;
-  const CONCURRENCY = elevenLabsActive ? 3 : 5;
+  const CONCURRENCY = elevenLabsActive ? 4 : 10;
 
   for (let i = 0; i < validSegments.length; i += CONCURRENCY) {
     const batch = validSegments.slice(i, i + CONCURRENCY);
@@ -1255,9 +1255,11 @@ ipcMain.handle(
             '-c:v',
             'libx264',
             '-preset',
-            'veryfast',
+            'ultrafast',
             '-crf',
-            '20',
+            '22',
+            '-threads',
+            '0',
             '-c:a',
             'aac',
             '-b:a',
@@ -1309,9 +1311,11 @@ ipcMain.handle(
             '-c:v',
             'libx264',
             '-preset',
-            'veryfast',
+            'ultrafast',
             '-crf',
-            '20',
+            '22',
+            '-threads',
+            '0',
             '-c:a',
             'aac',
             '-b:a',

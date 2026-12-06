@@ -117,7 +117,7 @@ function nowTimeString(): string {
 export const NewProjectPage: React.FC<{
   onNavigate: (tab: string) => void;
 }> = ({ onNavigate }) => {
-  const { message } = AntdApp.useApp();
+  const { message, notification } = AntdApp.useApp();
   const { user, token, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
     useAuthStore();
 
@@ -420,29 +420,28 @@ export const NewProjectPage: React.FC<{
         detail: `Nhận diện ngôn ngữ ${detectedLang} (${rawSegments.length} câu thoại)`,
       });
 
-      // Giai đoạn 3: Dịch thuật ngữ cảnh theo từng cụm nhỏ (50 câu/request) để tránh timeout trên video dài 30-180 phút
+      // Giai đoạn 3: Dịch thuật ngữ cảnh song song 3 cụm cùng lúc (50 câu/cụm) -> nhanh gấp 3x & không timeout
       setStageIndex(2);
       setProgress(48);
       const CHUNK_SIZE = 50;
+      const TRANSLATE_CONCURRENCY = 3;
       const totalChunks = Math.max(1, Math.ceil(rawSegments.length / CHUNK_SIZE));
-      const translatedSegments: any[] = [];
+      const chunkResults: any[][] = new Array(totalChunks);
+      let completedChunks = 0;
+      let completedLines = 0;
       let lastProviderUsed = 'AI';
 
-      for (let c = 0; c < totalChunks; c++) {
-        const chunk = rawSegments.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
-        const doneSoFar = c * CHUNK_SIZE;
-        updateSubStep('3.1', {
-          status: 'running',
-          detail: `Đang dịch cụm ${c + 1}/${totalChunks} (${doneSoFar}/${rawSegments.length} câu)...`,
-        });
-        setCurrentActionText(
-          `AI đang dịch cụm ${c + 1}/${totalChunks} (${doneSoFar}/${rawSegments.length} câu) sang ${targetLang.toUpperCase()}...`
-        );
-        setProgress(48 + Math.round(((c + 0.5) / totalChunks) * 16));
-        if (c === 0 || (c + 1) % 3 === 0 || c === totalChunks - 1) {
-          pushLog(`Đang dịch cụm ${c + 1}/${totalChunks} (${chunk.length} câu thoại)...`);
-        }
+      updateSubStep('3.1', {
+        status: 'running',
+        detail: `Đang dịch song song ${Math.min(TRANSLATE_CONCURRENCY, totalChunks)} cụm đầu tiên (0/${rawSegments.length} câu)...`,
+      });
+      setCurrentActionText(
+        `AI đang dịch song song ${totalChunks} cụm (${rawSegments.length} câu thoại) sang ${targetLang.toUpperCase()}...`
+      );
+      pushLog(`Bắt đầu dịch tăng tốc song song ${totalChunks} cụm (${rawSegments.length} câu thoại)...`);
 
+      const translateOneChunk = async (c: number) => {
+        const chunk = rawSegments.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
         let chunkRes: any = null;
         let lastErr: any = null;
         for (let attempt = 1; attempt <= 3; attempt++) {
@@ -478,11 +477,36 @@ export const NewProjectPage: React.FC<{
         const chunkSegs = Array.isArray(chunkRes.data.data.segments)
           ? chunkRes.data.data.segments
           : [];
-        translatedSegments.push(...chunkSegs);
+        chunkResults[c] = chunkSegs;
         if (chunkRes.data.data.providerUsed) {
           lastProviderUsed = chunkRes.data.data.providerUsed;
         }
-      }
+        completedChunks += 1;
+        completedLines += chunk.length;
+        updateSubStep('3.1', {
+          status: 'running',
+          detail: `Đã dịch xong ${completedChunks}/${totalChunks} cụm (${Math.min(completedLines, rawSegments.length)}/${rawSegments.length} câu)...`,
+        });
+        setCurrentActionText(
+          `AI đang dịch tăng tốc: xong ${completedChunks}/${totalChunks} cụm (${Math.min(completedLines, rawSegments.length)}/${rawSegments.length} câu)...`
+        );
+        setProgress(48 + Math.round((completedChunks / totalChunks) * 16));
+        pushLog(`Hoàn tất cụm ${c + 1}/${totalChunks} (${completedChunks}/${totalChunks} cụm đã xong)`);
+      };
+
+      let nextChunkIdx = 0;
+      const workers = Array.from(
+        { length: Math.min(TRANSLATE_CONCURRENCY, totalChunks) },
+        async () => {
+          while (nextChunkIdx < totalChunks) {
+            const idx = nextChunkIdx++;
+            await translateOneChunk(idx);
+          }
+        }
+      );
+      await Promise.all(workers);
+
+      const translatedSegments: any[] = chunkResults.flat();
 
       const aiData = {
         ...asrData,
@@ -647,7 +671,12 @@ export const NewProjectPage: React.FC<{
         )
       );
       pushLog(`Lỗi: ${errMsg}`, 'error');
-      message.error(errMsg);
+      notification.error({
+        message: 'Xử lý video chưa hoàn tất',
+        description: `${errMsg} (Số dư phút của bạn không bị trừ). Bạn có thể quay lại cấu hình hoặc thoát về trang gốc.`,
+        placement: 'topRight',
+        duration: 8,
+      });
     } finally {
       processingLockRef.current = false;
     }
@@ -1107,6 +1136,48 @@ export const NewProjectPage: React.FC<{
                 />
               </div>
 
+              {/* Hộp hiển thị công việc đang chạy trực tiếp (luôn hiện ở mọi bước, kể cả Whisper & Dịch AI) */}
+              {running && (
+                <div className="rounded-2xl bg-gradient-to-r from-cyan-500/[0.1] via-indigo-500/[0.08] to-slate-900/90 border border-cyan-400/35 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <LoadingOutlined className="text-cyan-400 text-base shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[11px] uppercase tracking-wider font-semibold text-cyan-300">
+                          Đang thực hiện ({PIPELINE_STAGES[stageIndex]})
+                        </div>
+                        <div className="text-sm font-semibold text-white break-words">
+                          {currentActionText || PIPELINE_STAGES[stageIndex]}
+                        </div>
+                      </div>
+                    </div>
+                    <Tag color="cyan" className="m-0 font-mono text-xs shrink-0">
+                      {progress}%
+                    </Tag>
+                  </div>
+                  {activityLogs.length > 0 && (
+                    <div className="rounded-xl bg-slate-950/75 border border-slate-800/90 px-3 py-2 space-y-1">
+                      {activityLogs.slice(0, 3).map((log) => (
+                        <div key={log.id} className="text-[11px] font-mono text-slate-300 truncate">
+                          <span className="text-slate-500 mr-2">[{log.time}]</span>
+                          <span
+                            className={
+                              log.level === 'error'
+                                ? 'text-rose-400'
+                                : log.level === 'success'
+                                  ? 'text-emerald-400'
+                                  : 'text-cyan-200'
+                            }
+                          >
+                            {log.text}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Thanh thông số FFmpeg trực tiếp (Frame / FPS / Tốc độ / Thời gian video) */}
               {running && liveTelemetry && (
                 <div className="rounded-2xl bg-[#0c1324] border border-cyan-500/30 p-3.5 space-y-2.5">
@@ -1163,12 +1234,26 @@ export const NewProjectPage: React.FC<{
                 <Alert
                   type="error"
                   showIcon
-                  message="Xử lý chưa hoàn tất"
+                  message="Xử lý chưa hoàn tất (Số dư phút không bị trừ)"
                   description={processError}
                   action={
-                    <Button size="small" onClick={() => setStep(1)}>
-                      Quay lại cấu hình
-                    </Button>
+                    <Space wrap>
+                      <Button size="small" onClick={() => setStep(1)}>
+                        Quay lại cấu hình
+                      </Button>
+                      <Button
+                        size="small"
+                        type="primary"
+                        danger
+                        onClick={() => {
+                          setProcessError(null);
+                          setStep(0);
+                          onNavigate('dashboard');
+                        }}
+                      >
+                        Thoát về trang gốc
+                      </Button>
+                    </Space>
                   }
                 />
               )}
