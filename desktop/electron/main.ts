@@ -503,7 +503,7 @@ async function synthesizeCloudTtsTrack(
       percent: 100,
       currentTimeSec: validSegments.length,
       totalDurationSec: validSegments.length,
-      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng AI đa nhân vật (65% giọng Việt / 35% âm gốc)`,
+      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng AI đa nhân vật (Giọng Việt nổi bật / Âm nền gốc 10%)`,
     });
   }
   return synthesizedCount;
@@ -1227,13 +1227,15 @@ ipcMain.handle(
       };
       const scaleFilter = resMap[args.resolution || 'original'] || '';
       const subFilter = hasSubtitles
-        ? `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.5,Shadow=1,MarginV=48'`
+        ? `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=19,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.2,Shadow=1,MarginV=68,MarginL=28,MarginR=28'`
         : '';
       const combinedVf = [scaleFilter, subFilter].filter(Boolean).join(',');
 
-      // Tỷ lệ hòa trộn âm thanh chuẩn phòng thu: Giọng lồng tiếng AI nổi bật rõ nét (boost 1.55x + dynaudnorm + limiter) + âm nền gốc dịu nhẹ 14%
+      // Tỷ lệ hòa trộn âm thanh chuẩn phòng thu:
+      // - Chuyển giọng Việt sang Stereo (tránh sụt -3dB khi trộn Mono với Stereo) + dynaudnorm + tăng âm lượng 1.85x + limiter chống vỡ tiếng
+      // - Hạ tiếng gốc xuống 10% (chỉ giữ nhạc nền/SFX dịu nhẹ, không lấn giọng Việt)
       const audioMixFilter =
-        '[0:a]volume=0.14[orig];[1:a]aresample=48000,dynaudnorm=f=150:g=15:p=0.92,volume=1.55[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]';
+        '[0:a]volume=0.10[orig];[1:a]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.96[aout]';
 
       if (hasDubTrack && combinedVf) {
         await runFfmpegWithProgress(
