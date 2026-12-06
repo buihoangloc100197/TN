@@ -3,13 +3,14 @@ import { apiClient, setApiAccessToken } from '@/lib/api';
 import type { LocalExportProject, ZorenUserProfile } from '@/types/electron';
 
 const STORAGE_FALLBACK_KEY = 'zoren_desktop_session_v1';
-const LOCAL_PROJECTS_KEY = 'zoren_desktop_projects_v1';
-const EXPORT_DIR_KEY = 'zoren_desktop_export_dir_v1';
+const LOCAL_PROJECTS_PREFIX = 'zoren_desktop_projects_v2:';
+const EXPORT_DIR_PREFIX = 'zoren_desktop_export_dir_v2:';
 
 interface AuthState {
   token: string | null;
   user: ZorenUserProfile | null;
   hydrated: boolean;
+  baseExportDir: string;
   defaultExportDir: string;
   localProjects: LocalExportProject[];
   hydrate: () => Promise<void>;
@@ -23,12 +24,54 @@ interface AuthState {
   removeLocalProject: (id: string) => void;
 }
 
-function loadLocalProjects(): LocalExportProject[] {
+function getUserScopeId(user: ZorenUserProfile | null): string | null {
+  if (!user) return null;
+  const raw = String(user.ma_nguoi_dung || user.ten_dang_nhap || user.email || '').trim();
+  if (!raw) return null;
+  return raw.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+}
+
+function getUserFolderSlug(user: ZorenUserProfile | null): string {
+  if (!user) return 'default';
+  const raw = String(user.ten_dang_nhap || user.email?.split('@')[0] || user.ma_nguoi_dung || 'user').trim();
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'user';
+}
+
+function resolveUserExportDir(baseDir: string, user: ZorenUserProfile | null): string {
+  const scopeId = getUserScopeId(user);
+  if (!scopeId) return baseDir;
   try {
-    const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
+    const saved = localStorage.getItem(`${EXPORT_DIR_PREFIX}${scopeId}`);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {
+    // ignore
+  }
+  const sep = baseDir.includes('/') && !baseDir.includes('\\') ? '/' : '\\';
+  const cleanBase = baseDir.replace(/[\\/]+$/, '');
+  return `${cleanBase}${sep}${getUserFolderSlug(user)}`;
+}
+
+function loadLocalProjectsForUser(user: ZorenUserProfile | null): LocalExportProject[] {
+  const scopeId = getUserScopeId(user);
+  if (!scopeId) return [];
+  try {
+    const raw = localStorage.getItem(`${LOCAL_PROJECTS_PREFIX}${scopeId}`);
     return raw ? (JSON.parse(raw) as LocalExportProject[]) : [];
   } catch {
     return [];
+  }
+}
+
+function saveLocalProjectsForUser(
+  user: ZorenUserProfile | null,
+  projects: LocalExportProject[]
+): void {
+  const scopeId = getUserScopeId(user);
+  if (!scopeId) return;
+  try {
+    localStorage.setItem(`${LOCAL_PROJECTS_PREFIX}${scopeId}`, JSON.stringify(projects));
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -36,18 +79,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   token: null,
   user: null,
   hydrated: false,
+  baseExportDir: 'Documents\\ZOREN Studio\\Exports',
   defaultExportDir: 'Documents\\ZOREN Studio\\Exports',
   localProjects: [],
 
   hydrate: async () => {
     try {
-      let defaultExportDir = get().defaultExportDir;
-      const savedDir = localStorage.getItem(EXPORT_DIR_KEY);
-      if (savedDir && savedDir.trim()) {
-        defaultExportDir = savedDir.trim();
-      } else if (window.zorenDesktop) {
+      let baseExportDir = get().baseExportDir;
+      if (window.zorenDesktop) {
         const info = await window.zorenDesktop.getAppInfo();
-        defaultExportDir = info.defaultExportDir;
+        baseExportDir = info.defaultExportDir;
       }
 
       let rawSession: string | null = null;
@@ -57,8 +98,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         rawSession = localStorage.getItem(STORAGE_FALLBACK_KEY);
       }
 
-      const projects = loadLocalProjects();
-
       if (rawSession) {
         const parsed = JSON.parse(rawSession) as {
           token?: string;
@@ -66,11 +105,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         };
         if (parsed.token && parsed.user) {
           setApiAccessToken(parsed.token);
+          const userProjects = loadLocalProjectsForUser(parsed.user);
+          const userExportDir = resolveUserExportDir(baseExportDir, parsed.user);
           set({
             token: parsed.token,
             user: parsed.user,
-            defaultExportDir,
-            localProjects: projects,
+            baseExportDir,
+            defaultExportDir: userExportDir,
+            localProjects: userProjects,
             hydrated: true,
           });
           // Làm mới số dư phút mới nhất từ Server
@@ -79,7 +121,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
       }
 
-      set({ defaultExportDir, localProjects: projects, hydrated: true });
+      set({
+        baseExportDir,
+        defaultExportDir: baseExportDir,
+        localProjects: [],
+        hydrated: true,
+      });
     } catch {
       set({ hydrated: true });
     }
@@ -93,7 +140,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } else {
       localStorage.setItem(STORAGE_FALLBACK_KEY, payload);
     }
-    set({ token, user });
+    const { baseExportDir } = get();
+    const userProjects = loadLocalProjectsForUser(user);
+    const userExportDir = resolveUserExportDir(baseExportDir, user);
+    set({
+      token,
+      user,
+      defaultExportDir: userExportDir,
+      localProjects: userProjects,
+    });
   },
 
   refreshProfile: async () => {
@@ -122,30 +177,36 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } else {
       localStorage.removeItem(STORAGE_FALLBACK_KEY);
     }
-    set({ token: null, user: null });
+    set({
+      token: null,
+      user: null,
+      localProjects: [],
+      defaultExportDir: get().baseExportDir,
+    });
   },
 
   setDefaultExportDir: (dir) => {
-    try {
-      localStorage.setItem(EXPORT_DIR_KEY, dir);
-    } catch {
-      // ignore
+    const scopeId = getUserScopeId(get().user);
+    if (scopeId) {
+      try {
+        localStorage.setItem(`${EXPORT_DIR_PREFIX}${scopeId}`, dir);
+      } catch {
+        // ignore
+      }
     }
     set({ defaultExportDir: dir });
   },
 
   addLocalProject: (project) => {
-    const next = [project, ...get().localProjects].slice(0, 50);
-    try {
-      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
+    const { user, localProjects } = get();
+    const next = [project, ...localProjects].slice(0, 50);
+    saveLocalProjectsForUser(user, next);
     set({ localProjects: next });
   },
 
   renameLocalProject: (id, newTitle, newVideoPath) => {
-    const next = get().localProjects.map((p) =>
+    const { user, localProjects } = get();
+    const next = localProjects.map((p) =>
       p.id === id
         ? {
             ...p,
@@ -154,21 +215,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           }
         : p
     );
-    try {
-      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+    saveLocalProjectsForUser(user, next);
     set({ localProjects: next });
   },
 
   removeLocalProject: (id) => {
-    const next = get().localProjects.filter((p) => p.id !== id);
-    try {
-      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+    const { user, localProjects } = get();
+    const next = localProjects.filter((p) => p.id !== id);
+    saveLocalProjectsForUser(user, next);
     set({ localProjects: next });
   },
 }));
