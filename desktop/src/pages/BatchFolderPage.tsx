@@ -30,7 +30,7 @@ import {
   StopOutlined,
   WalletOutlined,
 } from '@ant-design/icons';
-import { apiClient } from '@/lib/api';
+import { apiClient, API_BASE_URL } from '@/lib/api';
 import { useAuthStore } from '@/store/useAuthStore';
 import { TikTokPublishModal } from '@/components/tiktok/TikTokPublishModal';
 import { ZorenVideoPlayer } from '@/components/video/ZorenVideoPlayer';
@@ -76,7 +76,7 @@ export const BatchFolderPage: React.FC<{
   embedded?: boolean;
 }> = ({ onNavigate, embedded = false }) => {
   const { message } = AntdApp.useApp();
-  const { user, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
+  const { user, token, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
     useAuthStore();
 
   const [folderPath, setFolderPath] = useState('');
@@ -305,6 +305,8 @@ export const BatchFolderPage: React.FC<{
           targetLang,
           resolution,
           durationSec: aiData.actualDurationSec || item.durationSec,
+          apiBaseUrl: API_BASE_URL,
+          authToken: token || undefined,
           segments: aiData.segments || [],
         });
 

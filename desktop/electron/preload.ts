@@ -76,6 +76,8 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     targetLang?: string;
     resolution?: 'original' | '720p' | '1080p' | '4k';
     durationSec?: number;
+    apiBaseUrl?: string;
+    authToken?: string;
     segments: Array<{
       id: number;
       start: number;

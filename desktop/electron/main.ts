@@ -352,7 +352,8 @@ async function synthesizeCloudTtsTrack(
   targetLang: string,
   voiceGender: 'auto' | 'female' | 'male',
   totalDurationSec: number,
-  outWavPath: string
+  outWavPath: string,
+  cloudApi?: { apiBaseUrl?: string; authToken?: string }
 ): Promise<number> {
   const validSegments = (segments || []).filter(
     (s) => s.translatedText && s.translatedText.trim().length > 0
@@ -368,7 +369,9 @@ async function synthesizeCloudTtsTrack(
 
   let completed = 0;
   let synthesizedCount = 0;
-  const CONCURRENCY = 5;
+  let elevenLabsActive = Boolean(cloudApi?.apiBaseUrl && cloudApi?.authToken);
+  let elevenLabsUsedCount = 0;
+  const CONCURRENCY = elevenLabsActive ? 3 : 5;
 
   for (let i = 0; i < validSegments.length; i += CONCURRENCY) {
     const batch = validSegments.slice(i, i + CONCURRENCY);
@@ -377,31 +380,86 @@ async function synthesizeCloudTtsTrack(
         const cleanText = seg.translatedText.replace(/\s+/g, ' ').trim();
         if (!cleanText) return;
         const slotSec = Math.max(0.5, Number(seg.end || 0) - Number(seg.start || 0));
-        const profile = resolveVoiceAndProsody(
-          targetLang,
-          voiceGender,
-          seg.speaker,
-          seg.emotion,
-          slotSec,
-          cleanText.length
-        );
-        const tts = new MsEdgeTTS();
-        try {
-          await tts.setMetadata(
-            profile.voiceName,
-            OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
-          );
-          const { audioStream } = tts.toStream(cleanText, {
-            rate: profile.rate,
-            pitch: profile.pitch,
-            volume: profile.volume,
-          });
-          const mp3Chunks: Buffer[] = [];
-          for await (const chunk of audioStream) {
-            mp3Chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        let mp3Buf: Buffer | null = null;
+
+        // 1. Ưu tiên gọi ElevenLabs Cloud Voice AI qua Backend (giọng cảm xúc tự nhiên 9.8/10)
+        if (elevenLabsActive && cloudApi?.apiBaseUrl && cloudApi?.authToken) {
+          try {
+            const effectiveSpeaker =
+              voiceGender === 'auto'
+                ? seg.speaker || 'female_young'
+                : voiceGender === 'male'
+                  ? 'male_young'
+                  : 'female_young';
+            const resp = await fetch(`${cloudApi.apiBaseUrl}/desktop/ai/tts-line`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${cloudApi.authToken}`,
+              },
+              body: JSON.stringify({
+                text: cleanText,
+                speaker: effectiveSpeaker,
+                emotion: seg.emotion || 'neutral',
+                targetLang,
+              }),
+            });
+            if (resp.ok) {
+              const json: any = await resp.json().catch(() => ({}));
+              if (json?.data?.provider === 'elevenlabs' && json?.data?.audioBase64) {
+                mp3Buf = Buffer.from(json.data.audioBase64, 'base64');
+                elevenLabsUsedCount++;
+              } else if (json?.data?.provider === 'fallback') {
+                // Hết credit hoặc chưa bật quyền ElevenLabs -> tự động chuyển sang Microsoft Cloud Neural miễn phí
+                elevenLabsActive = false;
+              }
+            } else {
+              elevenLabsActive = false;
+            }
+          } catch {
+            // Lỗi mạng tạm thời -> fallback Microsoft Cloud Neural cho câu này
           }
-          const mp3Buf = Buffer.concat(mp3Chunks);
-          if (mp3Buf.length > 0) {
+        }
+
+        // 2. Fallback tự động sang Microsoft Cloud Neural TTS API (miễn phí không giới hạn)
+        if (!mp3Buf || mp3Buf.length === 0) {
+          const profile = resolveVoiceAndProsody(
+            targetLang,
+            voiceGender,
+            seg.speaker,
+            seg.emotion,
+            slotSec,
+            cleanText.length
+          );
+          const tts = new MsEdgeTTS();
+          try {
+            await tts.setMetadata(
+              profile.voiceName,
+              OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+            );
+            const { audioStream } = tts.toStream(cleanText, {
+              rate: profile.rate,
+              pitch: profile.pitch,
+              volume: profile.volume,
+            });
+            const mp3Chunks: Buffer[] = [];
+            for await (const chunk of audioStream) {
+              mp3Chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            }
+            mp3Buf = Buffer.concat(mp3Chunks);
+          } catch {
+            mp3Buf = null;
+          } finally {
+            try {
+              tts.close();
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        try {
+          if (mp3Buf && mp3Buf.length > 0) {
             const pcmBuf = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf);
             const startSample = Math.max(0, Math.floor(Number(seg.start || 0) * sampleRate));
             const count = Math.floor(pcmBuf.length / 2);
@@ -409,31 +467,29 @@ async function synthesizeCloudTtsTrack(
               const idx = startSample + k;
               if (idx >= timeline.length) break;
               const sample = pcmBuf.readInt16LE(k * 2) / 32768;
-              // Soft-mix nếu 2 câu sát nhau
               timeline[idx] = Math.max(-1, Math.min(1, timeline[idx] + sample));
             }
             synthesizedCount++;
           }
         } catch {
-          // Bỏ qua câu lỗi mạng tạm thời để không làm hỏng toàn bộ video
+          // ignore decode error
         } finally {
-          try {
-            tts.close();
-          } catch {
-            // ignore
-          }
           completed++;
         }
       })
     );
 
     const pct = Math.min(99, Math.round((completed / validSegments.length) * 100));
+    const providerLabel =
+      elevenLabsUsedCount > 0
+        ? 'ElevenLabs Expressive AI'
+        : 'Cloud Neural TTS API';
     sendProcessProgress({
       phase: 'tts-dubbing',
       percent: pct,
       currentTimeSec: completed,
       totalDurationSec: validSegments.length,
-      message: `Đang gọi Cloud Neural TTS API (Phân vai & Ngữ điệu cảm xúc): ${completed} / ${validSegments.length} câu (${pct}%)`,
+      message: `Đang gọi ${providerLabel} (Phân vai & Ngữ điệu cảm xúc): ${completed} / ${validSegments.length} câu (${pct}%)`,
     });
   }
 
@@ -1084,6 +1140,8 @@ ipcMain.handle(
       targetLang?: string;
       resolution?: 'original' | '720p' | '1080p' | '4k';
       durationSec?: number;
+      apiBaseUrl?: string;
+      authToken?: string;
       segments: Array<{
         id: number;
         start: number;
@@ -1138,7 +1196,8 @@ ipcMain.handle(
           args.targetLang || 'vi',
           args.voiceGender || 'auto',
           totalSec,
-          tempDubWavPath
+          tempDubWavPath,
+          { apiBaseUrl: args.apiBaseUrl, authToken: args.authToken }
         );
         hasDubTrack = count > 0 && fs.existsSync(tempDubWavPath);
       }

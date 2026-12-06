@@ -394,6 +394,89 @@ export class DesktopController {
     };
   }
 
+  @Post('desktop/ai/tts-line')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async synthesizeElevenLabsLine(@Body() body: any) {
+    const apiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
+    const text = String(body?.text || '').trim().slice(0, 1000);
+    if (!apiKey || !text) {
+      return { success: true, data: { provider: 'fallback', audioBase64: null } };
+    }
+
+    const speaker = String(body?.speaker || 'female_young').trim();
+    const emotion = String(body?.emotion || 'neutral').trim();
+
+    // 5 giọng ElevenLabs Multilingual v2 riêng biệt cho Nam/Nữ/Già/Trẻ/Trẻ em
+    const voiceMap: Record<string, string> = {
+      female_young: process.env.ELEVENLABS_VOICE_FEMALE_YOUNG || 'EXAVITQu4vr4xnSDxMaL',
+      male_young: process.env.ELEVENLABS_VOICE_MALE_YOUNG || 'pNInz6obpgDQGcFmaJgB',
+      female_elder: process.env.ELEVENLABS_VOICE_FEMALE_ELDER || 'XrExE9yKIg1WjnnlVkGX',
+      male_elder: process.env.ELEVENLABS_VOICE_MALE_ELDER || 'pqHfZKP75CvOlQylNhV4',
+      child: process.env.ELEVENLABS_VOICE_CHILD || 'pFZP5JQG7iQjIQuC4Bku',
+    };
+    const voiceId = voiceMap[speaker] || voiceMap.female_young;
+
+    // Tinh chỉnh sắc thái biểu cảm thực tế theo emotion từng câu thoại
+    const emotionSettings: Record<
+      string,
+      { stability: number; similarity_boost: number; style: number }
+    > = {
+      angry: { stability: 0.32, similarity_boost: 0.82, style: 0.78 },
+      sad: { stability: 0.52, similarity_boost: 0.78, style: 0.68 },
+      happy: { stability: 0.4, similarity_boost: 0.8, style: 0.72 },
+      urgent: { stability: 0.35, similarity_boost: 0.8, style: 0.7 },
+      whisper: { stability: 0.65, similarity_boost: 0.72, style: 0.45 },
+      neutral: { stability: 0.48, similarity_boost: 0.78, style: 0.52 },
+    };
+    const settings = emotionSettings[emotion] || emotionSettings.neutral;
+
+    try {
+      const resp = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            text,
+            model_id: (process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2').trim(),
+            voice_settings: {
+              ...settings,
+              use_speaker_boost: true,
+            },
+          }),
+        }
+      );
+
+      if (!resp.ok) {
+        this.logger.warn(`ElevenLabs TTS fallback (HTTP ${resp.status})`);
+        return {
+          success: true,
+          data: { provider: 'fallback', audioBase64: null, status: resp.status },
+        };
+      }
+
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length < 256) {
+        return { success: true, data: { provider: 'fallback', audioBase64: null } };
+      }
+
+      return {
+        success: true,
+        data: {
+          provider: 'elevenlabs',
+          audioBase64: buf.toString('base64'),
+        },
+      };
+    } catch (err: any) {
+      this.logger.warn(`ElevenLabs TTS error: ${err?.message || err}`);
+      return { success: true, data: { provider: 'fallback', audioBase64: null } };
+    }
+  }
+
   @Post('desktop/jobs/commit')
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
