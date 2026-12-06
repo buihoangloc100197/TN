@@ -378,9 +378,8 @@ export const NewProjectPage: React.FC<{
         status: 'running',
         detail: `Đang tải lên ${audioSizeLabel}...`,
       });
-      pushLog(`Đang gửi âm thanh (${audioSizeLabel}) lên AI để nhận diện giọng nói & dịch sang ${targetLang.toUpperCase()}...`);
+      pushLog(`Đang gửi âm thanh (${audioSizeLabel}) lên AI để nhận diện giọng nói (Whisper ASR)...`);
 
-      // Cập nhật trực quan bước 2.2 & 3.1 trong lúc chờ AI Gateway trả về
       const aiProgressHint = window.setTimeout(() => {
         updateSubStep('2.1', { status: 'done', detail: `Đã tải lên ${audioSizeLabel}` });
         updateSubStep('2.2', {
@@ -392,51 +391,113 @@ export const NewProjectPage: React.FC<{
         pushLog('Whisper ASR đang bóc tách lời thoại theo từng giây...');
       }, 1800);
 
-      const translateHint = window.setTimeout(() => {
-        setStageIndex(2);
-        updateSubStep('2.2', { status: 'done', detail: 'Đã nhận diện lời thoại xong' });
-        updateSubStep('3.1', {
-          status: 'running',
-          detail: `Đang dịch ngữ cảnh sang ${targetLang.toUpperCase()}...`,
-        });
-        setCurrentActionText(`AI đang dịch lời thoại tự nhiên sang ${targetLang.toUpperCase()}...`);
-        setProgress(52);
-        pushLog(`Đang dịch lời thoại ngữ cảnh sang ngôn ngữ đích (${targetLang.toUpperCase()})...`);
-      }, 6500);
-
-      let aiRes: any;
+      let asrData: any;
       try {
-        aiRes = await apiClient.post(
-          '/desktop/ai/process-audio',
+        const asrRes = await apiClient.post(
+          '/desktop/ai/transcribe',
           {
             jobToken,
             audioBase64,
             fileName: selectedFile.name,
             sourceLang,
-            targetLang,
           },
-          { timeout: 180000 }
+          { timeout: 300000 }
         );
+        asrData = asrRes.data?.data;
+        if (!asrRes.data?.success || !asrData) {
+          throw new Error(asrRes.data?.message || 'Nhận diện lời thoại AI chưa thành công.');
+        }
       } finally {
         window.clearTimeout(aiProgressHint);
-        window.clearTimeout(translateHint);
       }
 
-      const aiData = aiRes.data?.data;
-      if (!aiRes.data?.success || !aiData) {
-        throw new Error(aiRes.data?.message || 'Dịch lời thoại AI chưa thành công.');
+      const rawSegments: Array<{ id: number; start: number; end: number; text: string }> =
+        Array.isArray(asrData.segments) ? asrData.segments : [];
+      const detectedLang = String(asrData.detectedLang || sourceLang).toUpperCase();
+      updateSubStep('2.1', { status: 'done', detail: `Đã tải lên ${audioSizeLabel}` });
+      updateSubStep('2.2', {
+        status: 'done',
+        detail: `Nhận diện ngôn ngữ ${detectedLang} (${rawSegments.length} câu thoại)`,
+      });
+
+      // Giai đoạn 3: Dịch thuật ngữ cảnh theo từng cụm nhỏ (50 câu/request) để tránh timeout trên video dài 30-180 phút
+      setStageIndex(2);
+      setProgress(48);
+      const CHUNK_SIZE = 50;
+      const totalChunks = Math.max(1, Math.ceil(rawSegments.length / CHUNK_SIZE));
+      const translatedSegments: any[] = [];
+      let lastProviderUsed = 'AI';
+
+      for (let c = 0; c < totalChunks; c++) {
+        const chunk = rawSegments.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+        const doneSoFar = c * CHUNK_SIZE;
+        updateSubStep('3.1', {
+          status: 'running',
+          detail: `Đang dịch cụm ${c + 1}/${totalChunks} (${doneSoFar}/${rawSegments.length} câu)...`,
+        });
+        setCurrentActionText(
+          `AI đang dịch cụm ${c + 1}/${totalChunks} (${doneSoFar}/${rawSegments.length} câu) sang ${targetLang.toUpperCase()}...`
+        );
+        setProgress(48 + Math.round(((c + 0.5) / totalChunks) * 16));
+        if (c === 0 || (c + 1) % 3 === 0 || c === totalChunks - 1) {
+          pushLog(`Đang dịch cụm ${c + 1}/${totalChunks} (${chunk.length} câu thoại)...`);
+        }
+
+        let chunkRes: any = null;
+        let lastErr: any = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            chunkRes = await apiClient.post(
+              '/desktop/ai/translate-batch',
+              {
+                jobToken,
+                sourceLang: asrData.detectedLang || sourceLang,
+                targetLang,
+                segments: chunk,
+              },
+              { timeout: 120000 }
+            );
+            if (chunkRes.data?.success && chunkRes.data?.data) {
+              lastErr = null;
+              break;
+            }
+            lastErr = new Error(chunkRes.data?.message || 'Dịch cụm câu thoại chưa thành công.');
+          } catch (err: any) {
+            lastErr = err;
+            if (attempt < 3) {
+              pushLog(`Cụm ${c + 1}/${totalChunks} gặp độ trễ mạng, tự động thử lại lần ${attempt + 1}...`);
+              await new Promise((r) => setTimeout(r, 1500 * attempt));
+            }
+          }
+        }
+
+        if (lastErr || !chunkRes?.data?.data) {
+          throw lastErr || new Error(`Dịch cụm ${c + 1}/${totalChunks} thất bại.`);
+        }
+
+        const chunkSegs = Array.isArray(chunkRes.data.data.segments)
+          ? chunkRes.data.data.segments
+          : [];
+        translatedSegments.push(...chunkSegs);
+        if (chunkRes.data.data.providerUsed) {
+          lastProviderUsed = chunkRes.data.data.providerUsed;
+        }
       }
 
-      const segmentCount = Array.isArray(aiData.segments) ? aiData.segments.length : 0;
-      const sampleLines = Array.isArray(aiData.segments)
-        ? aiData.segments
-            .slice(0, 18)
-            .map((s: any) => String(s?.translatedText || '').trim())
-            .filter(Boolean)
-            .join('\n')
-        : '';
+      const aiData = {
+        ...asrData,
+        targetLang,
+        providerUsed: lastProviderUsed,
+        segments: translatedSegments,
+      };
+
+      const segmentCount = translatedSegments.length;
+      const sampleLines = translatedSegments
+        .slice(0, 18)
+        .map((s: any) => String(s?.translatedText || '').trim())
+        .filter(Boolean)
+        .join('\n');
       setTranslatedSample(sampleLines);
-      const detectedLang = String(aiData.detectedLang || sourceLang).toUpperCase();
       updateSubStep('2.1', { status: 'done', detail: `Đã tải lên ${audioSizeLabel}` });
       updateSubStep('2.2', {
         status: 'done',

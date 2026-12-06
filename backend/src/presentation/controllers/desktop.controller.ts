@@ -350,7 +350,7 @@ export class DesktopController {
       userId,
       minutesReserved: minutesNeeded,
       maxDurationSec: durationSeconds + 30,
-      exp: Date.now() + 30 * 60 * 1000,
+      exp: Date.now() + 180 * 60 * 1000,
     });
 
     return {
@@ -404,6 +404,90 @@ export class DesktopController {
         targetLang,
         actualDurationSec,
         actualMinutes,
+        providerUsed,
+        segments,
+      },
+    };
+  }
+
+  /**
+   * Bước 2 tách riêng: Chỉ nhận diện lời thoại Whisper ASR (tránh timeout cho video dài 30-120 phút)
+   */
+  @Post('desktop/ai/transcribe')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async transcribeDesktopAudio(@Body() body: any, @Req() req: any) {
+    const userId = req.user.ma_nguoi_dung;
+    const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
+
+    const audioBase64 = String(body?.audioBase64 || '').trim();
+    const sourceLang = String(body?.sourceLang || 'auto').trim().toLowerCase();
+
+    if (!audioBase64) {
+      throw new BadRequestException({ message: 'Thiếu dữ liệu âm thanh nén để nhận diện.' });
+    }
+
+    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    if (audioBuffer.length > 25 * 1024 * 1024) {
+      throw new BadRequestException({ message: 'Tệp âm thanh nén vượt quá giới hạn 25 MB.' });
+    }
+
+    const asrResult = await this.transcribeWithGroq(audioBuffer, sourceLang);
+    const actualDurationSec = Math.max(1, Math.round(asrResult.duration || job.maxDurationSec));
+    const actualMinutes = Math.max(1, Math.ceil(actualDurationSec / 60));
+
+    return {
+      success: true,
+      data: {
+        jobId: job.jobId,
+        detectedLang: asrResult.detectedLang || sourceLang,
+        actualDurationSec,
+        actualMinutes,
+        segments: asrResult.segments,
+      },
+    };
+  }
+
+  /**
+   * Bước 3 tách riêng: Dịch từng cụm nhỏ (tối đa 80 câu/request) để mỗi request chỉ mất ~8-15 giây,
+   * loại bỏ hoàn toàn lỗi timeout 180s trên video dài 30-180 phút.
+   */
+  @Post('desktop/ai/translate-batch')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async translateDesktopBatch(@Body() body: any, @Req() req: any) {
+    const userId = req.user.ma_nguoi_dung;
+    const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
+    this.securityService.checkRateLimit(`desktop_translate:${userId}`, 120, 60);
+
+    const sourceLang = String(body?.sourceLang || 'auto').trim().toLowerCase();
+    const targetLang = String(body?.targetLang || 'vi').trim().toLowerCase();
+    const rawSegments = Array.isArray(body?.segments) ? body.segments.slice(0, 80) : [];
+
+    if (rawSegments.length === 0) {
+      return {
+        success: true,
+        data: { jobId: job.jobId, providerUsed: 'none', segments: [] },
+      };
+    }
+
+    const normalized = rawSegments.map((s: any, idx: number) => ({
+      id: Number(s?.id ?? idx + 1),
+      start: Number(s?.start ?? 0),
+      end: Number(s?.end ?? 0),
+      text: String(s?.text ?? s?.originalText ?? '').trim(),
+    }));
+
+    const { segments, providerUsed } = await this.translateSegmentsRotating(
+      normalized,
+      sourceLang,
+      targetLang
+    );
+
+    return {
+      success: true,
+      data: {
+        jobId: job.jobId,
         providerUsed,
         segments,
       },

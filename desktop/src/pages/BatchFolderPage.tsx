@@ -256,26 +256,80 @@ export const BatchFolderPage: React.FC<{
 
         if (cancelRequestedRef.current) throw new Error('Người dùng đã dừng hàng đợi.');
 
-        // 3. AI ASR + Multi-character translation
+        // 3. AI ASR (tách riêng) + Dịch thuật theo từng cụm 50 câu (chống timeout cho phim dài)
         updateItem(item.id, {
-          progress: 35,
-          stageText: 'AI đang nhận diện lời thoại, phân vai & dịch ngữ cảnh...',
+          progress: 25,
+          stageText: 'Whisper ASR đang nhận diện lời thoại...',
         });
-        const aiRes = await apiClient.post(
-          '/desktop/ai/process-audio',
+        const asrRes = await apiClient.post(
+          '/desktop/ai/transcribe',
           {
             jobToken,
             audioBase64,
             fileName: item.name,
             sourceLang,
-            targetLang,
           },
-          { timeout: 240000 }
+          { timeout: 300000 }
         );
-        const aiData = aiRes.data?.data;
-        if (!aiRes.data?.success || !aiData) {
-          throw new Error(aiRes.data?.message || 'Dịch lời thoại AI chưa thành công.');
+        const asrData = asrRes.data?.data;
+        if (!asrRes.data?.success || !asrData) {
+          throw new Error(asrRes.data?.message || 'Nhận diện lời thoại AI chưa thành công.');
         }
+
+        if (cancelRequestedRef.current) throw new Error('Người dùng đã dừng hàng đợi.');
+
+        const rawSegments: any[] = Array.isArray(asrData.segments) ? asrData.segments : [];
+        const CHUNK_SIZE = 50;
+        const totalChunks = Math.max(1, Math.ceil(rawSegments.length / CHUNK_SIZE));
+        const translatedSegments: any[] = [];
+
+        for (let c = 0; c < totalChunks; c++) {
+          if (cancelRequestedRef.current) throw new Error('Người dùng đã dừng hàng đợi.');
+          const chunk = rawSegments.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+          updateItem(item.id, {
+            progress: 35 + Math.round(((c + 0.5) / totalChunks) * 20),
+            stageText: `Đang dịch AI cụm ${c + 1}/${totalChunks} (${c * CHUNK_SIZE}/${rawSegments.length} câu)...`,
+          });
+
+          let chunkRes: any = null;
+          let lastErr: any = null;
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+              chunkRes = await apiClient.post(
+                '/desktop/ai/translate-batch',
+                {
+                  jobToken,
+                  sourceLang: asrData.detectedLang || sourceLang,
+                  targetLang,
+                  segments: chunk,
+                },
+                { timeout: 120000 }
+              );
+              if (chunkRes.data?.success && chunkRes.data?.data) {
+                lastErr = null;
+                break;
+              }
+              lastErr = new Error(chunkRes.data?.message || 'Dịch cụm câu thoại chưa thành công.');
+            } catch (err: any) {
+              lastErr = err;
+              if (attempt < 3) {
+                await new Promise((r) => setTimeout(r, 1500 * attempt));
+              }
+            }
+          }
+          if (lastErr || !chunkRes?.data?.data) {
+            throw lastErr || new Error(`Dịch cụm ${c + 1}/${totalChunks} thất bại.`);
+          }
+          if (Array.isArray(chunkRes.data.data.segments)) {
+            translatedSegments.push(...chunkRes.data.data.segments);
+          }
+        }
+
+        const aiData = {
+          ...asrData,
+          targetLang,
+          segments: translatedSegments,
+        };
 
         if (cancelRequestedRef.current) throw new Error('Người dùng đã dừng hàng đợi.');
 
