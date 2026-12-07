@@ -1265,7 +1265,9 @@ ipcMain.handle(
       const subFilter = hasSubtitles
         ? `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=19,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.2,Shadow=1,MarginV=68,MarginL=28,MarginR=28'`
         : '';
-      const combinedVf = hasVideoStream ? [scaleFilter, subFilter].filter(Boolean).join(',') : '';
+      const combinedVf = hasVideoStream
+        ? [scaleFilter, subFilter, 'format=yuv420p'].filter(Boolean).join(',')
+        : '';
 
       // Tỷ lệ hòa trộn âm thanh chuẩn phòng thu:
       // - Chuyển giọng Việt sang Stereo (tránh sụt -3dB khi trộn Mono với Stereo) + dynaudnorm + tăng âm lượng 1.85x + limiter chống vỡ tiếng
@@ -1274,8 +1276,8 @@ ipcMain.handle(
         ? '[0:a:0]volume=0.10[orig];[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.96[aout]'
         : '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85,alimiter=limit=0.96[aout]';
 
-      // Bộ cờ đầu vào/đầu ra chống lỗi mọi định dạng (Douyin, TikTok, Bilibili, iPhone HEVC 10-bit, MKV, WebM, FLV, VFR)
-      const safeInputFlags = ['-fflags', '+genpts+igndts', '-err_detect', 'ignore_err'];
+      // KHÔNG dùng +igndts vì sẽ làm hỏng thứ tự B-frame của H.264/HEVC gây đen màn hình!
+      const safeInputFlags = ['-err_detect', 'ignore_err'];
       const safeVideoEncodeFlags = [
         '-c:v',
         'libx264',
