@@ -1259,7 +1259,9 @@ ipcMain.handle(
         '1080p': 'scale=-2:1080:flags=lanczos',
         '4k': 'scale=-2:2160:flags=lanczos',
       };
-      const scaleFilter = resMap[args.resolution || 'original'] || '';
+      // Luôn đảm bảo kích thước chẵn (chia hết cho 2) để libx264 + yuv420p không bao giờ lỗi trên video kích thước lẻ (TikTok/quay màn hình)
+      const scaleFilter =
+        resMap[args.resolution || 'original'] || 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
       const subFilter = hasSubtitles
         ? `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=19,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.2,Shadow=1,MarginV=68,MarginL=28,MarginR=28'`
         : '';
@@ -1272,7 +1274,26 @@ ipcMain.handle(
         ? '[0:a:0]volume=0.10[orig];[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.96[aout]'
         : '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85,alimiter=limit=0.96[aout]';
 
-      try {
+      // Bộ cờ đầu vào/đầu ra chống lỗi mọi định dạng (Douyin, TikTok, Bilibili, iPhone HEVC 10-bit, MKV, WebM, FLV, VFR)
+      const safeInputFlags = ['-fflags', '+genpts+igndts', '-err_detect', 'ignore_err'];
+      const safeVideoEncodeFlags = [
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '22',
+        '-pix_fmt',
+        'yuv420p',
+        '-threads',
+        '0',
+        '-max_muxing_queue_size',
+        '2048',
+        '-dn',
+        '-sn',
+      ];
+
+      const runPrimaryRender = async () => {
         if (hasDubTrack && combinedVf && hasVideoStream) {
           // Gộp bộ lọc video & audio vào chung 1 -filter_complex (tránh xung đột -vf + -filter_complex của FFmpeg)
           const fullFilterComplex = `[0:v:0]${combinedVf}[vout];${audioMixFilter}`;
@@ -1280,6 +1301,7 @@ ipcMain.handle(
             ffmpegBin,
             [
               '-y',
+              ...safeInputFlags,
               '-i',
               args.videoPath,
               '-i',
@@ -1290,14 +1312,7 @@ ipcMain.handle(
               '[vout]',
               '-map',
               '[aout]',
-              '-c:v',
-              'libx264',
-              '-preset',
-              'ultrafast',
-              '-crf',
-              '22',
-              '-threads',
-              '0',
+              ...safeVideoEncodeFlags,
               '-c:a',
               'aac',
               '-b:a',
@@ -1311,12 +1326,13 @@ ipcMain.handle(
           );
         } else if (hasDubTrack) {
           const mapArgs = hasVideoStream
-            ? ['-map', '0:v:0?', '-map', '[aout]', '-c:v', 'copy']
+            ? ['-map', '0:v:0?', '-map', '[aout]', '-c:v', 'copy', '-dn', '-sn']
             : ['-map', '[aout]'];
           await runFfmpegWithProgress(
             ffmpegBin,
             [
               '-y',
+              ...safeInputFlags,
               '-i',
               args.videoPath,
               '-i',
@@ -1324,6 +1340,8 @@ ipcMain.handle(
               '-filter_complex',
               audioMixFilter,
               ...mapArgs,
+              '-max_muxing_queue_size',
+              '2048',
               '-c:a',
               'aac',
               '-b:a',
@@ -1340,18 +1358,12 @@ ipcMain.handle(
             ffmpegBin,
             [
               '-y',
+              ...safeInputFlags,
               '-i',
               args.videoPath,
               '-vf',
               combinedVf,
-              '-c:v',
-              'libx264',
-              '-preset',
-              'ultrafast',
-              '-crf',
-              '22',
-              '-threads',
-              '0',
+              ...safeVideoEncodeFlags,
               '-c:a',
               'aac',
               '-b:a',
@@ -1366,10 +1378,64 @@ ipcMain.handle(
         } else {
           await runFfmpegWithProgress(
             ffmpegBin,
-            ['-y', '-i', args.videoPath, '-c', 'copy', tempOutMp4Path],
+            ['-y', ...safeInputFlags, '-i', args.videoPath, '-c', 'copy', '-dn', '-sn', tempOutMp4Path],
             'render-video',
             totalSec
           );
+        }
+      };
+
+      try {
+        try {
+          await runPrimaryRender();
+        } catch (primaryErr: any) {
+          // Tự động phục hồi (Safe-Mode Fallback) nếu gặp file codec dị biệt / container lỗi:
+          // Đơn giản hóa bộ lọc âm thanh (bỏ dynaudnorm) nhưng vẫn giữ nguyên lồng tiếng Stereo 1.85x + nền 10% + phụ đề
+          if (/hủy|cancel/i.test(String(primaryErr?.message || ''))) throw primaryErr;
+          sendProcessProgress({
+            phase: 'render-video',
+            percent: 5,
+            currentTimeSec: 0,
+            totalDurationSec: totalSec,
+            message: 'Phát hiện định dạng video đặc biệt — tự động chuyển chế độ tương thích an toàn...',
+          });
+          const fallbackAudioFilter = hasAudioStream
+            ? '[0:a:0]volume=0.10[orig];[1:a:0]aformat=channel_layouts=stereo,aresample=48000,volume=1.85[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]'
+            : '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,volume=1.85[aout]';
+          if (hasDubTrack && hasVideoStream) {
+            const fbFilter = combinedVf
+              ? `[0:v:0]${combinedVf}[vout];${fallbackAudioFilter}`
+              : fallbackAudioFilter;
+            const fbMap = combinedVf
+              ? ['-map', '[vout]', '-map', '[aout]']
+              : ['-map', '0:v:0?', '-map', '[aout]'];
+            await runFfmpegWithProgress(
+              ffmpegBin,
+              [
+                '-y',
+                ...safeInputFlags,
+                '-i',
+                args.videoPath,
+                '-i',
+                tempDubWavPath,
+                '-filter_complex',
+                fbFilter,
+                ...fbMap,
+                ...safeVideoEncodeFlags,
+                '-c:a',
+                'aac',
+                '-b:a',
+                '160k',
+                '-movflags',
+                '+faststart',
+                tempOutMp4Path,
+              ],
+              'render-video',
+              totalSec
+            );
+          } else {
+            throw primaryErr;
+          }
         }
 
         // Di chuyển tệp tạm ASCII sang đường dẫn đích (hỗ trợ mọi ký tự Unicode/tiếng Trung/Việt an toàn)
