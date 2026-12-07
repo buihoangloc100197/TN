@@ -1228,19 +1228,28 @@ ipcMain.handle(
         Array.isArray(args.segments) &&
         args.segments.length > 0;
 
-      // Kiểm tra nhanh luồng video/audio của tệp nguồn để tránh lỗi -map 0:v:0 trên file không có luồng hình hoặc không có âm gốc
+      // Kiểm tra nhanh luồng video/audio của tệp nguồn với probesize/analyzeduration 100M
+      // (tránh bỏ sót luồng hình ở các file Douyin/HLS có metadata dài hoặc cảnh báo ngay nếu file gốc hoàn toàn không có hình)
       let hasVideoStream = true;
       let hasAudioStream = true;
       try {
-        await execFileAsync(ffmpegBin, ['-hide_banner', '-i', args.videoPath], {
-          windowsHide: true,
-        });
+        await execFileAsync(
+          ffmpegBin,
+          ['-hide_banner', '-analyzeduration', '100M', '-probesize', '100M', '-i', args.videoPath],
+          { windowsHide: true }
+        );
       } catch (probeErr: any) {
         const probeOut = String(probeErr?.stderr || '');
         if (probeOut.includes('Input #0')) {
           hasVideoStream = /Stream #0:\d+.*Video:/i.test(probeOut);
           hasAudioStream = /Stream #0:\d+.*Audio:/i.test(probeOut);
         }
+      }
+
+      if (!hasVideoStream) {
+        throw new Error(
+          'Tệp nguồn này KHÔNG chứa luồng hình ảnh (file chỉ có âm thanh hoặc bị lỗi khi tải từ Douyin/TikTok). Vui lòng mở thử tệp gốc trên máy tính hoặc tải lại bản video có hình ảnh rồi thử lại.'
+        );
       }
 
       // Sao chép .srt sang tệp tạm thuần ASCII để tránh lỗi libass/FFmpeg khi đường dẫn chứa ký tự Trung/Nhật, '#', '：'
@@ -1277,7 +1286,8 @@ ipcMain.handle(
         : '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85,alimiter=limit=0.96[aout]';
 
       // KHÔNG dùng +igndts vì sẽ làm hỏng thứ tự B-frame của H.264/HEVC gây đen màn hình!
-      const safeInputFlags = ['-err_detect', 'ignore_err'];
+      // Dùng analyzeduration/probesize 100M để FFmpeg luôn tìm thấy luồng hình trên các tệp Douyin/HLS dài
+      const safeInputFlags = ['-analyzeduration', '100M', '-probesize', '100M', '-err_detect', 'ignore_err'];
       const safeVideoEncodeFlags = [
         '-c:v',
         'libx264',
