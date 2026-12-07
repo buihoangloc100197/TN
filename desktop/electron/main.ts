@@ -1228,8 +1228,29 @@ ipcMain.handle(
         Array.isArray(args.segments) &&
         args.segments.length > 0;
 
-      // Nhích phụ đề Tiếng Việt cao hơn (MarginV=48) + tùy chọn nâng độ phân giải HD / Full HD / 4K
-      const escapedSrt = srtPath
+      // Kiểm tra nhanh luồng video/audio của tệp nguồn để tránh lỗi -map 0:v:0 trên file không có luồng hình hoặc không có âm gốc
+      let hasVideoStream = true;
+      let hasAudioStream = true;
+      try {
+        await execFileAsync(ffmpegBin, ['-hide_banner', '-i', args.videoPath], {
+          windowsHide: true,
+        });
+      } catch (probeErr: any) {
+        const probeOut = String(probeErr?.stderr || '');
+        if (probeOut.includes('Input #0')) {
+          hasVideoStream = /Stream #0:\d+.*Video:/i.test(probeOut);
+          hasAudioStream = /Stream #0:\d+.*Audio:/i.test(probeOut);
+        }
+      }
+
+      // Sao chép .srt sang tệp tạm thuần ASCII để tránh lỗi libass/FFmpeg khi đường dẫn chứa ký tự Trung/Nhật, '#', '：'
+      const tempSrtPath = path.join(os.tmpdir(), `zoren_sub_${Date.now()}.srt`);
+      const tempOutMp4Path = path.join(os.tmpdir(), `zoren_out_${Date.now()}.mp4`);
+      if (hasSubtitles && fs.existsSync(srtPath)) {
+        fs.copyFileSync(srtPath, tempSrtPath);
+      }
+
+      const escapedSrt = (fs.existsSync(tempSrtPath) ? tempSrtPath : srtPath)
         .replace(/\\/g, '/')
         .replace(/:/g, '\\:')
         .replace(/'/g, "\\'");
@@ -1242,113 +1263,133 @@ ipcMain.handle(
       const subFilter = hasSubtitles
         ? `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=19,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.2,Shadow=1,MarginV=68,MarginL=28,MarginR=28'`
         : '';
-      const combinedVf = [scaleFilter, subFilter].filter(Boolean).join(',');
+      const combinedVf = hasVideoStream ? [scaleFilter, subFilter].filter(Boolean).join(',') : '';
 
       // Tỷ lệ hòa trộn âm thanh chuẩn phòng thu:
       // - Chuyển giọng Việt sang Stereo (tránh sụt -3dB khi trộn Mono với Stereo) + dynaudnorm + tăng âm lượng 1.85x + limiter chống vỡ tiếng
       // - Hạ tiếng gốc xuống 10% (chỉ giữ nhạc nền/SFX dịu nhẹ, không lấn giọng Việt)
-      const audioMixFilter =
-        '[0:a]volume=0.10[orig];[1:a]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.96[aout]';
+      const audioMixFilter = hasAudioStream
+        ? '[0:a:0]volume=0.10[orig];[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.96[aout]'
+        : '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85,alimiter=limit=0.96[aout]';
 
-      if (hasDubTrack && combinedVf) {
-        await runFfmpegWithProgress(
-          ffmpegBin,
-          [
-            '-y',
-            '-i',
-            args.videoPath,
-            '-i',
-            tempDubWavPath,
-            '-vf',
-            combinedVf,
-            '-filter_complex',
-            audioMixFilter,
-            '-map',
-            '0:v:0',
-            '-map',
-            '[aout]',
-            '-c:v',
-            'libx264',
-            '-preset',
-            'ultrafast',
-            '-crf',
-            '22',
-            '-threads',
-            '0',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '160k',
-            '-movflags',
-            '+faststart',
-            outputVideoPath,
-          ],
-          'render-video',
-          totalSec
-        );
-      } else if (hasDubTrack) {
-        await runFfmpegWithProgress(
-          ffmpegBin,
-          [
-            '-y',
-            '-i',
-            args.videoPath,
-            '-i',
-            tempDubWavPath,
-            '-filter_complex',
-            audioMixFilter,
-            '-map',
-            '0:v:0',
-            '-map',
-            '[aout]',
-            '-c:v',
-            'copy',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '160k',
-            '-movflags',
-            '+faststart',
-            outputVideoPath,
-          ],
-          'render-video',
-          totalSec
-        );
-      } else if (combinedVf) {
-        await runFfmpegWithProgress(
-          ffmpegBin,
-          [
-            '-y',
-            '-i',
-            args.videoPath,
-            '-vf',
-            combinedVf,
-            '-c:v',
-            'libx264',
-            '-preset',
-            'ultrafast',
-            '-crf',
-            '22',
-            '-threads',
-            '0',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '128k',
-            '-movflags',
-            '+faststart',
-            outputVideoPath,
-          ],
-          'render-video',
-          totalSec
-        );
-      } else {
-        await runFfmpegWithProgress(
-          ffmpegBin,
-          ['-y', '-i', args.videoPath, '-c', 'copy', outputVideoPath],
-          'render-video',
-          totalSec
-        );
+      try {
+        if (hasDubTrack && combinedVf && hasVideoStream) {
+          // Gộp bộ lọc video & audio vào chung 1 -filter_complex (tránh xung đột -vf + -filter_complex của FFmpeg)
+          const fullFilterComplex = `[0:v:0]${combinedVf}[vout];${audioMixFilter}`;
+          await runFfmpegWithProgress(
+            ffmpegBin,
+            [
+              '-y',
+              '-i',
+              args.videoPath,
+              '-i',
+              tempDubWavPath,
+              '-filter_complex',
+              fullFilterComplex,
+              '-map',
+              '[vout]',
+              '-map',
+              '[aout]',
+              '-c:v',
+              'libx264',
+              '-preset',
+              'ultrafast',
+              '-crf',
+              '22',
+              '-threads',
+              '0',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '160k',
+              '-movflags',
+              '+faststart',
+              tempOutMp4Path,
+            ],
+            'render-video',
+            totalSec
+          );
+        } else if (hasDubTrack) {
+          const mapArgs = hasVideoStream
+            ? ['-map', '0:v:0?', '-map', '[aout]', '-c:v', 'copy']
+            : ['-map', '[aout]'];
+          await runFfmpegWithProgress(
+            ffmpegBin,
+            [
+              '-y',
+              '-i',
+              args.videoPath,
+              '-i',
+              tempDubWavPath,
+              '-filter_complex',
+              audioMixFilter,
+              ...mapArgs,
+              '-c:a',
+              'aac',
+              '-b:a',
+              '160k',
+              '-movflags',
+              '+faststart',
+              tempOutMp4Path,
+            ],
+            'render-video',
+            totalSec
+          );
+        } else if (combinedVf && hasVideoStream) {
+          await runFfmpegWithProgress(
+            ffmpegBin,
+            [
+              '-y',
+              '-i',
+              args.videoPath,
+              '-vf',
+              combinedVf,
+              '-c:v',
+              'libx264',
+              '-preset',
+              'ultrafast',
+              '-crf',
+              '22',
+              '-threads',
+              '0',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '128k',
+              '-movflags',
+              '+faststart',
+              tempOutMp4Path,
+            ],
+            'render-video',
+            totalSec
+          );
+        } else {
+          await runFfmpegWithProgress(
+            ffmpegBin,
+            ['-y', '-i', args.videoPath, '-c', 'copy', tempOutMp4Path],
+            'render-video',
+            totalSec
+          );
+        }
+
+        // Di chuyển tệp tạm ASCII sang đường dẫn đích (hỗ trợ mọi ký tự Unicode/tiếng Trung/Việt an toàn)
+        if (fs.existsSync(tempOutMp4Path)) {
+          try {
+            fs.renameSync(tempOutMp4Path, outputVideoPath);
+          } catch {
+            fs.copyFileSync(tempOutMp4Path, outputVideoPath);
+          }
+        }
+      } finally {
+        for (const tmp of [tempSrtPath, tempOutMp4Path]) {
+          if (fs.existsSync(tmp)) {
+            try {
+              fs.unlinkSync(tmp);
+            } catch {
+              // ignore
+            }
+          }
+        }
       }
     } finally {
       if (fs.existsSync(tempDubWavPath)) {
