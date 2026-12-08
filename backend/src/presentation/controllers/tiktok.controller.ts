@@ -599,6 +599,8 @@ export class TiktokController {
               disable_comment: Boolean(body?.disableComment),
               disable_duet: Boolean(body?.disableDuet),
               disable_stitch: Boolean(body?.disableStitch),
+              brand_content_toggle: Boolean(body?.brandContentToggle),
+              brand_organic_toggle: Boolean(body?.brandOrganicToggle),
             },
             source_info: {
               source: 'FILE_UPLOAD',

@@ -81,10 +81,16 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
 
   const [mode, setMode] = useState<'direct' | 'draft'>('direct');
   const [caption, setCaption] = useState(() => buildTrendingCaption(defaultTitle));
-  const [privacyLevel, setPrivacyLevel] = useState('PUBLIC_TO_EVERYONE');
-  const [disableComment, setDisableComment] = useState(false);
-  const [disableDuet, setDisableDuet] = useState(false);
-  const [disableStitch, setDisableStitch] = useState(false);
+  // Chuẩn TikTok Direct Post UX Guidelines: KHÔNG chọn sẵn quyền riêng tư, người dùng bắt buộc tự chọn
+  const [privacyLevel, setPrivacyLevel] = useState('');
+  // Chuẩn TikTok Direct Post UX Guidelines: các quyền tương tác (Comment/Duet/Stitch) mặc định TẮT (unchecked)
+  const [disableComment, setDisableComment] = useState(true);
+  const [disableDuet, setDisableDuet] = useState(true);
+  const [disableStitch, setDisableStitch] = useState(true);
+  // Khai báo nội dung thương mại (Commercial Content Disclosure — bắt buộc theo TikTok Direct Post Audit)
+  const [commercialDisclosure, setCommercialDisclosure] = useState(false);
+  const [yourBrand, setYourBrand] = useState(false);
+  const [brandedContent, setBrandedContent] = useState(false);
 
   const [uploading, setUploading] = useState(false);
   const [generatingCaption, setGeneratingCaption] = useState(false);
@@ -119,7 +125,8 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
             new Set(['PUBLIC_TO_EVERYONE', ...apiOpts, 'SELF_ONLY'])
           );
           setPrivacyOptions(mergedOpts);
-          setPrivacyLevel(hasPublic ? 'PUBLIC_TO_EVERYONE' : apiOpts[0]);
+          // Không tự chọn sẵn quyền riêng tư theo đúng quy chuẩn TikTok Direct Post Audit
+          setPrivacyLevel('');
         }
       }
     } catch (err: any) {
@@ -272,6 +279,8 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
           disableComment,
           disableDuet,
           disableStitch,
+          brandContentToggle: brandedContent,
+          brandOrganicToggle: yourBrand,
         });
 
         const initData = initRes.data?.data;
@@ -365,6 +374,11 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
                   type="primary"
                   icon={<CloudUploadOutlined />}
                   loading={uploading}
+                  disabled={
+                    mode === 'direct' &&
+                    (!privacyLevel ||
+                      (commercialDisclosure && !yourBrand && !brandedContent))
+                  }
                   onClick={handleStartPublish}
                 >
                   {mode === 'draft' ? 'Đẩy vào Bản nháp TikTok' : 'Đăng trực tiếp lên TikTok'}
@@ -504,7 +518,8 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
                   </Form.Item>
 
                   <Form.Item
-                    label="Quyền riêng tư"
+                    label="Quyền riêng tư (Bắt buộc chọn)"
+                    required
                     extra={
                       !creatorSupportedPublic && privacyLevel === 'PUBLIC_TO_EVERYONE' ? (
                         <span className="text-[11px] text-amber-300">
@@ -514,44 +529,116 @@ export const TikTokPublishModal: React.FC<TikTokPublishModalProps> = ({
                     }
                   >
                     <Select
-                      value={privacyLevel}
+                      value={privacyLevel || undefined}
+                      placeholder="Chọn chế độ hiển thị video (bắt buộc)"
                       onChange={setPrivacyLevel}
                       disabled={uploading}
                       options={privacyOptions.map((opt) => ({
                         value: opt,
                         label: PRIVACY_LABELS[opt] || opt,
+                        disabled: brandedContent && opt === 'SELF_ONLY',
                       }))}
                     />
                   </Form.Item>
 
                   <div className="rounded-xl bg-[#0c111f] border border-slate-800 p-3 space-y-2.5 text-xs">
+                    <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Quyền tương tác người xem (Mặc định tắt — Chọn để bật)
+                    </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-300">Tắt bình luận (Comment)</span>
+                      <span className="text-slate-300">Cho phép bình luận (Allow Comment)</span>
                       <Switch
                         size="small"
-                        checked={disableComment}
-                        onChange={setDisableComment}
+                        checked={!disableComment}
+                        onChange={(checked) => setDisableComment(!checked)}
                         disabled={uploading}
                       />
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-300">Tắt Duet</span>
+                      <span className="text-slate-300">Cho phép Duet (Allow Duet)</span>
                       <Switch
                         size="small"
-                        checked={disableDuet}
-                        onChange={setDisableDuet}
+                        checked={!disableDuet}
+                        onChange={(checked) => setDisableDuet(!checked)}
                         disabled={uploading}
                       />
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-300">Tắt Stitch</span>
+                      <span className="text-slate-300">Cho phép Stitch (Allow Stitch)</span>
                       <Switch
                         size="small"
-                        checked={disableStitch}
-                        onChange={setDisableStitch}
+                        checked={!disableStitch}
+                        onChange={(checked) => setDisableStitch(!checked)}
                         disabled={uploading}
                       />
                     </div>
+                  </div>
+
+                  <div className="rounded-xl bg-[#0c111f] border border-slate-800 p-3 space-y-2 text-xs mt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-200 font-medium">
+                        Khai báo nội dung thương mại (Commercial Content Disclosure)
+                      </span>
+                      <Switch
+                        size="small"
+                        checked={commercialDisclosure}
+                        onChange={(checked) => {
+                          setCommercialDisclosure(checked);
+                          if (!checked) {
+                            setYourBrand(false);
+                            setBrandedContent(false);
+                          }
+                        }}
+                        disabled={uploading}
+                      />
+                    </div>
+                    {commercialDisclosure && (
+                      <div className="pl-2 pt-1 space-y-2 border-l border-cyan-500/30">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-300">
+                            Thương hiệu của bạn (Your Brand — quảng bá sản phẩm/dịch vụ riêng)
+                          </span>
+                          <Switch
+                            size="small"
+                            checked={yourBrand}
+                            onChange={setYourBrand}
+                            disabled={uploading}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-300">
+                            Nội dung có thương hiệu (Branded Content — hợp tác nhãn hàng)
+                          </span>
+                          <Switch
+                            size="small"
+                            checked={brandedContent}
+                            onChange={(checked) => {
+                              setBrandedContent(checked);
+                              if (checked && privacyLevel === 'SELF_ONLY') {
+                                setPrivacyLevel('PUBLIC_TO_EVERYONE');
+                              }
+                            }}
+                            disabled={uploading}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-3 rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-[11px] text-slate-400 leading-relaxed">
+                    Bằng việc bấm đăng tải, bạn đồng ý với{' '}
+                    {brandedContent ? (
+                      <>
+                        <span className="text-cyan-300">
+                          Chính sách Nội dung Thương hiệu (Branded Content Policy)
+                        </span>{' '}
+                        và{' '}
+                      </>
+                    ) : null}
+                    <span className="text-cyan-300">
+                      Xác nhận Sử dụng Âm nhạc của TikTok (TikTok&apos;s Music Usage Confirmation)
+                    </span>
+                    . Video có thể mất vài phút để xử lý và hiển thị trên kênh TikTok của bạn.
                   </div>
                 </>
               )}
