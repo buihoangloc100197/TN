@@ -29,6 +29,7 @@ import {
   CodeOutlined,
   FolderAddOutlined,
   FolderOpenOutlined,
+  LinkOutlined,
   LoadingOutlined,
   PlayCircleOutlined,
   SoundOutlined,
@@ -121,7 +122,10 @@ export const NewProjectPage: React.FC<{
   const { user, token, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
     useAuthStore();
 
-  const [inputMode, setInputMode] = useState<'single' | 'folder'>('single');
+  const [inputMode, setInputMode] = useState<'single' | 'url' | 'folder'>('single');
+  const [videoUrlInput, setVideoUrlInput] = useState('');
+  const [downloadingUrl, setDownloadingUrl] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
   const [selectedFile, setSelectedFile] = useState<SelectedVideoFile | null>(
     null
@@ -299,6 +303,44 @@ export const NewProjectPage: React.FC<{
       setProjectTitle('demo-video');
       setDurationSec(120);
       setEstimatedMinutes(2);
+    }
+  };
+
+  const handleDownloadFromUrl = async () => {
+    const raw = videoUrlInput.trim();
+    if (!raw) {
+      message.warning('Vui lòng dán đường link video (Douyin, TikTok, YouTube hoặc link MP4).');
+      return;
+    }
+    if (!window.zorenDesktop?.downloadVideoFromUrl) {
+      message.error('Tính năng tải video từ URL chỉ hỗ trợ trên ứng dụng ZOREN Studio Desktop.');
+      return;
+    }
+
+    setDownloadingUrl(true);
+    setUrlError(null);
+    try {
+      const downloaded = await window.zorenDesktop.downloadVideoFromUrl(raw);
+      setSelectedFile({
+        path: downloaded.path,
+        name: downloaded.name,
+        sizeBytes: downloaded.sizeBytes,
+      });
+      setProjectTitle(downloaded.title || downloaded.name.replace(/\.[^.]+$/, ''));
+      const sec = Math.max(1, downloaded.durationSec || 60);
+      setDurationSec(sec);
+      setEstimatedMinutes(Math.max(1, Math.ceil(sec / 60)));
+      message.success(
+        `Đã tải xong video (${formatDurationClock(sec)})! Đang chuyển sang bước cấu hình...`
+      );
+      setStep(1);
+    } catch (err: any) {
+      const rawMsg = err?.message || 'Không thể tải video từ đường link này.';
+      const cleanMsg = rawMsg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '');
+      setUrlError(cleanMsg);
+      message.error(cleanMsg);
+    } finally {
+      setDownloadingUrl(false);
     }
   };
 
@@ -762,9 +804,9 @@ export const NewProjectPage: React.FC<{
         </Tag>
       </div>
 
-      {/* Chọn chế độ nguồn: Video lẻ hoặc Tệp/Thư mục nhiều video */}
+      {/* Chọn chế độ nguồn: Video lẻ, Từ đường link (URL) hoặc Thư mục nhiều video */}
       {step === 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
             onClick={() => setInputMode('single')}
@@ -778,9 +820,35 @@ export const NewProjectPage: React.FC<{
               <VideoCameraOutlined className="text-lg text-cyan-400" />
             </div>
             <div>
-              <div className="font-semibold text-sm">Video (Từng video)</div>
+              <div className="font-semibold text-sm">Video từ máy tính</div>
               <div className="text-xs text-slate-400 mt-0.5">
-                Chọn 1 tệp video lẻ để cấu hình &amp; xử lý chi tiết
+                Chọn 1 tệp video có sẵn trên máy để xử lý chi tiết
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setInputMode('url');
+              setUrlError(null);
+            }}
+            className={`text-left p-4 rounded-2xl border transition-all flex items-center gap-3.5 ${
+              inputMode === 'url'
+                ? 'bg-emerald-500/15 border-emerald-400 text-white shadow-lg shadow-emerald-500/10'
+                : 'bg-[#101626] border-slate-800 text-slate-400 hover:border-slate-600'
+            }`}
+          >
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center shrink-0">
+              <LinkOutlined className="text-lg text-emerald-400" />
+            </div>
+            <div>
+              <div className="font-semibold text-sm flex items-center gap-1.5">
+                Nhập từ đường link (URL)
+                <Tag color="cyan" className="!m-0 !text-[10px] !leading-tight">Mới</Tag>
+              </div>
+              <div className="text-xs text-slate-400 mt-0.5">
+                Dán link Douyin, TikTok, YouTube, Bilibili hoặc MP4 trực tiếp
               </div>
             </div>
           </button>
@@ -798,9 +866,9 @@ export const NewProjectPage: React.FC<{
               <FolderAddOutlined className="text-lg text-indigo-300" />
             </div>
             <div>
-              <div className="font-semibold text-sm">Tệp / Thư mục (Nhiều video)</div>
+              <div className="font-semibold text-sm">Thư mục (Nhiều video)</div>
               <div className="text-xs text-slate-400 mt-0.5">
-                Chọn 1 thư mục chứa nhiều phim — bấm 1 lần tự xử lý lần lượt theo thứ tự
+                Chọn 1 thư mục phim — tự động xử lý lần lượt theo thứ tự
               </div>
             </div>
           </button>
@@ -827,18 +895,74 @@ export const NewProjectPage: React.FC<{
       {step === 0 && (
         <Card className="zoren-card">
           <div className="max-w-2xl mx-auto space-y-5 py-4">
-            <div
-              onClick={handlePickVideo}
-              className="cursor-pointer rounded-2xl border-2 border-dashed border-cyan-500/40 hover:border-cyan-400 bg-[#0d1424] hover:bg-[#10192e] transition-all p-10 text-center space-y-3"
-            >
-              <CloudUploadOutlined className="text-4xl text-cyan-400" />
-              <div className="text-base font-semibold text-white">
-                {selectedFile ? selectedFile.name : 'Nhấn để chọn tệp video từ máy tính'}
+            {inputMode === 'url' ? (
+              <div className="rounded-2xl border border-emerald-500/30 bg-[#0d1424] p-6 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center shrink-0">
+                    <LinkOutlined className="text-xl text-emerald-400" />
+                  </div>
+                  <div>
+                    <div className="text-base font-semibold text-white">
+                      Tải &amp; Nạp video trực tiếp từ đường link (URL)
+                    </div>
+                    <Text type="secondary" className="text-xs">
+                      Hỗ trợ dán trực tiếp link hoặc nguyên đoạn chia sẻ từ Douyin (v.douyin.com), TikTok, YouTube, Bilibili hoặc link tệp .MP4. Video được tải trực tiếp về máy cá nhân của bạn.
+                    </Text>
+                  </div>
+                </div>
+
+                <Input.TextArea
+                  rows={3}
+                  value={videoUrlInput}
+                  onChange={(e) => {
+                    setVideoUrlInput(e.target.value);
+                    if (urlError) setUrlError(null);
+                  }}
+                  disabled={downloadingUrl}
+                  placeholder="Ví dụ: https://v.douyin.com/xxxxx/ hoặc dán nguyên văn bản chia sẻ từ ứng dụng Douyin / TikTok / YouTube..."
+                  className="!bg-[#090d16] !border-slate-700 !text-slate-100 rounded-xl"
+                />
+
+                {urlError && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    message="Không thể tải video từ đường link này"
+                    description={urlError}
+                  />
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <Text type="secondary" className="text-[11px] leading-relaxed">
+                    Lưu ý bản quyền: Chỉ sử dụng cho nội dung thuộc quyền sở hữu hoặc bạn có quyền hợp pháp sử dụng.
+                  </Text>
+                  <Button
+                    type="primary"
+                    size="large"
+                    icon={downloadingUrl ? <LoadingOutlined /> : <CloudUploadOutlined />}
+                    loading={downloadingUrl}
+                    disabled={!videoUrlInput.trim()}
+                    onClick={handleDownloadFromUrl}
+                    className="shrink-0"
+                  >
+                    {downloadingUrl ? 'Đang tải video về máy...' : 'Tải & Nạp video'}
+                  </Button>
+                </div>
               </div>
-              <Text type="secondary" className="block text-xs">
-                Hỗ trợ MP4, MOV, MKV, WEBM, AVI • Không giới hạn dung lượng trên máy cá nhân
-              </Text>
-            </div>
+            ) : (
+              <div
+                onClick={handlePickVideo}
+                className="cursor-pointer rounded-2xl border-2 border-dashed border-cyan-500/40 hover:border-cyan-400 bg-[#0d1424] hover:bg-[#10192e] transition-all p-10 text-center space-y-3"
+              >
+                <CloudUploadOutlined className="text-4xl text-cyan-400" />
+                <div className="text-base font-semibold text-white">
+                  {selectedFile ? selectedFile.name : 'Nhấn để chọn tệp video từ máy tính'}
+                </div>
+                <Text type="secondary" className="block text-xs">
+                  Hỗ trợ MP4, MOV, MKV, WEBM, AVI • Không giới hạn dung lượng trên máy cá nhân
+                </Text>
+              </div>
+            )}
 
             {selectedFile && (
               <div className="space-y-4">

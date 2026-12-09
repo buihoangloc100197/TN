@@ -22,6 +22,16 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
   selectVideoFile: (): Promise<SelectedVideoFile | null> =>
     ipcRenderer.invoke('zoren:select-video-file'),
 
+  downloadVideoFromUrl: (
+    rawUrl: string
+  ): Promise<{
+    path: string;
+    name: string;
+    title: string;
+    sizeBytes: number;
+    durationSec: number;
+  }> => ipcRenderer.invoke('zoren:download-video-url', rawUrl),
+
   selectExportDir: (): Promise<string | null> =>
     ipcRenderer.invoke('zoren:select-export-dir'),
 

@@ -1727,3 +1727,319 @@ ipcMain.handle(
     }
   }
 );
+
+// ============================================================================
+// TẢI VIDEO TỪ ĐƯỜNG LINK (URL) CỤC BỘ (Douyin / TikTok / YouTube / MP4)
+// Chạy hoàn toàn trên máy người dùng (IP nội bộ), không đi qua máy chủ ZOREN
+// ============================================================================
+
+function extractFirstHttpUrl(rawInput: string): string | null {
+  const match = String(rawInput || '').match(/https?:\/\/[^\s"'<>]+/i);
+  if (!match) return null;
+  // Loại bỏ dấu câu tiếng Trung/Anh bám ở cuối link chia sẻ Douyin
+  const cleaned = match[0].replace(/[.,;!?)}\]】」』，。！？；：]+$/u, '');
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    // Chặn SSRF vào địa chỉ nội bộ
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.')
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function streamUrlToFile(
+  targetUrl: string,
+  destPath: string,
+  extraHeaders?: Record<string, string>
+): Promise<{ sizeBytes: number; contentType: string }> {
+  const resp = await fetch(targetUrl, {
+    method: 'GET',
+    redirect: 'follow',
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ...extraHeaders,
+    },
+    signal: AbortSignal.timeout(180_000),
+  });
+
+  if (!resp.ok || !resp.body) {
+    throw new Error(`Không thể tải tệp video từ liên kết (HTTP ${resp.status}).`);
+  }
+
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  const nodeStream = Readable.fromWeb(resp.body as any);
+  await new Promise<void>((resolve, reject) => {
+    const ws = fs.createWriteStream(destPath);
+    nodeStream.on('error', reject);
+    ws.on('error', reject);
+    ws.on('finish', resolve);
+    nodeStream.pipe(ws);
+  });
+
+  const stat = fs.statSync(destPath);
+  return { sizeBytes: stat.size, contentType };
+}
+
+async function ensureYtDlpBinary(): Promise<string> {
+  const binDir = path.join(app.getPath('userData'), 'bin');
+  if (!fs.existsSync(binDir)) {
+    fs.mkdirSync(binDir, { recursive: true });
+  }
+  const fileName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const binPath = path.join(binDir, fileName);
+
+  if (fs.existsSync(binPath) && fs.statSync(binPath).size > 1_000_000) {
+    return binPath;
+  }
+
+  const downloadUrl =
+    process.platform === 'win32'
+      ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
+      : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+
+  const tempBinPath = `${binPath}.downloading`;
+  try {
+    await streamUrlToFile(downloadUrl, tempBinPath);
+    if (fs.existsSync(binPath)) fs.unlinkSync(binPath);
+    fs.renameSync(tempBinPath, binPath);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(binPath, 0o755);
+    }
+    return binPath;
+  } catch (err) {
+    if (fs.existsSync(tempBinPath)) {
+      try {
+        fs.unlinkSync(tempBinPath);
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
+}
+
+async function probeDownloadedVideo(
+  filePath: string
+): Promise<{ durationSec: number; hasVideo: boolean }> {
+  const ffprobeBin = getFfprobePath();
+  let durationSec = 60;
+  let hasVideo = false;
+  try {
+    const { stdout } = await execFileAsync(ffprobeBin, [
+      '-v',
+      'error',
+      '-show_entries',
+      'format=duration:stream=codec_type',
+      '-of',
+      'json',
+      filePath,
+    ]);
+    const parsed = JSON.parse(stdout || '{}');
+    const rawDur = parseFloat(parsed?.format?.duration || '0');
+    if (Number.isFinite(rawDur) && rawDur > 0) {
+      durationSec = Math.max(1, Math.round(rawDur));
+    }
+    const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
+    hasVideo = streams.some((s: any) => s?.codec_type === 'video');
+  } catch {
+    hasVideo = false;
+  }
+  return { durationSec, hasVideo };
+}
+
+ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
+  const targetUrl = extractFirstHttpUrl(rawInput);
+  if (!targetUrl) {
+    throw new Error(
+      'Không tìm thấy đường link hợp lệ (http/https). Vui lòng dán link Douyin, TikTok, YouTube hoặc link MP4 trực tiếp.'
+    );
+  }
+
+  const downloadDir = path.join(os.tmpdir(), 'zoren_url_downloads');
+  if (!fs.existsSync(downloadDir)) {
+    fs.mkdirSync(downloadDir, { recursive: true });
+  }
+
+  const fileTag = `${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const outPath = path.join(downloadDir, `zoren_url_${fileTag}.mp4`);
+  let resolvedTitle = '';
+  let downloaded = false;
+
+  const parsedUrl = new URL(targetUrl);
+  const host = parsedUrl.hostname.toLowerCase();
+  const isDirectVideoExt = /\.(mp4|mov|mkv|webm|m4v|avi)(\?|$)/i.test(parsedUrl.pathname);
+  const isDouyinOrTikTok =
+    host.includes('douyin.com') ||
+    host.includes('iesdouyin.com') ||
+    host.includes('tiktok.com');
+
+  // TẦNG 1: Link trực tiếp đuôi video (.mp4 / .mov / .webm...)
+  if (isDirectVideoExt) {
+    try {
+      const { sizeBytes, contentType } = await streamUrlToFile(targetUrl, outPath);
+      if (sizeBytes > 10_240 && !contentType.includes('text/html')) {
+        downloaded = true;
+        resolvedTitle = sanitizeFileName(
+          decodeURIComponent(path.basename(parsedUrl.pathname).replace(/\.[^.]+$/, ''))
+        );
+      }
+    } catch {
+      downloaded = false;
+    }
+  }
+
+  // TẦNG 2: Fast No-Watermark API cho Douyin & TikTok (không dính logo, rất nhanh)
+  if (!downloaded && isDouyinOrTikTok) {
+    try {
+      const apiResp = await fetch(
+        `https://www.tikwm.com/api/?url=${encodeURIComponent(targetUrl)}&hd=1`,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(20_000),
+        }
+      );
+      if (apiResp.ok) {
+        const json: any = await apiResp.json().catch(() => null);
+        const mediaRaw: string = json?.data?.hdplay || json?.data?.play || '';
+        if (json?.code === 0 && mediaRaw) {
+          const mediaUrl = mediaRaw.startsWith('http')
+            ? mediaRaw
+            : `https://www.tikwm.com${mediaRaw.startsWith('/') ? '' : '/'}${mediaRaw}`;
+          if (json?.data?.title) {
+            resolvedTitle = sanitizeFileName(String(json.data.title));
+          }
+          const { sizeBytes, contentType } = await streamUrlToFile(mediaUrl, outPath, {
+            Referer: 'https://www.tikwm.com/',
+          });
+          if (sizeBytes > 10_240 && !contentType.includes('text/html')) {
+            downloaded = true;
+          }
+        }
+      }
+    } catch {
+      downloaded = false;
+    }
+  }
+
+  // TẦNG 3: Công cụ đa nền tảng cục bộ yt-dlp (YouTube, Bilibili, Facebook, Douyin dự phòng)
+  if (!downloaded) {
+    const ytdlpBin = await ensureYtDlpBinary();
+    const ffmpegDir = path.dirname(getFfmpegPath());
+    const titleFile = path.join(downloadDir, `zoren_title_${fileTag}.txt`);
+
+    const runYtDlp = async (extraArgs: string[] = []): Promise<void> => {
+      if (fs.existsSync(outPath)) {
+        try {
+          fs.unlinkSync(outPath);
+        } catch {
+          // ignore
+        }
+      }
+      const args = [
+        '--no-playlist',
+        '--no-warnings',
+        '--ffmpeg-location',
+        ffmpegDir,
+        '-f',
+        'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b',
+        '--merge-output-format',
+        'mp4',
+        '--print-to-file',
+        'title',
+        titleFile,
+        '-o',
+        outPath,
+        ...extraArgs,
+        targetUrl,
+      ];
+      await execFileAsync(ytdlpBin, args, {
+        windowsHide: true,
+        timeout: 240_000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+    };
+
+    try {
+      await runYtDlp();
+      downloaded = fs.existsSync(outPath) && fs.statSync(outPath).size > 10_240;
+    } catch (firstErr: any) {
+      // Với Douyin đôi khi cần cookie trình duyệt Edge/Chrome trên máy người dùng
+      if (isDouyinOrTikTok) {
+        let cookieOk = false;
+        for (const browser of ['edge', 'chrome']) {
+          try {
+            await runYtDlp(['--cookies-from-browser', browser]);
+            if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_240) {
+              cookieOk = true;
+              break;
+            }
+          } catch {
+            // thử trình duyệt tiếp theo
+          }
+        }
+        downloaded = cookieOk;
+      }
+      if (!downloaded) {
+        const msg = String(firstErr?.stderr || firstErr?.message || '').slice(0, 220);
+        throw new Error(
+          `Không thể tải video từ đường link này. Vui lòng kiểm tra link công khai hoặc tải video về máy rồi chọn từ máy tính. (${msg})`
+        );
+      }
+    } finally {
+      if (fs.existsSync(titleFile)) {
+        try {
+          const t = fs.readFileSync(titleFile, 'utf8').trim();
+          if (t && !resolvedTitle) resolvedTitle = sanitizeFileName(t);
+          fs.unlinkSync(titleFile);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  if (!downloaded || !fs.existsSync(outPath)) {
+    throw new Error('Không thể tải được tệp video hợp lệ từ đường link đã dán.');
+  }
+
+  const { durationSec, hasVideo } = await probeDownloadedVideo(outPath);
+  if (!hasVideo) {
+    try {
+      fs.unlinkSync(outPath);
+    } catch {
+      // ignore
+    }
+    throw new Error(
+      'Đường link không trả về tệp video có hình ảnh hợp lệ (có thể link là ảnh trượt hoặc bị giới hạn riêng tư).'
+    );
+  }
+
+  const stat = fs.statSync(outPath);
+  const finalTitle = resolvedTitle || `Video_${fileTag.slice(0, 8)}`;
+  return {
+    path: outPath,
+    name: `${finalTitle}.mp4`,
+    title: finalTitle,
+    sizeBytes: stat.size,
+    durationSec,
+  };
+});

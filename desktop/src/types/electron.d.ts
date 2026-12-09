@@ -43,6 +43,13 @@ export interface ZorenDesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
   getMediaUrl: (filePath: string) => Promise<string>;
   selectVideoFile: () => Promise<SelectedVideoFile | null>;
+  downloadVideoFromUrl: (rawUrl: string) => Promise<{
+    path: string;
+    name: string;
+    title: string;
+    sizeBytes: number;
+    durationSec: number;
+  }>;
   selectVideoFolder: () => Promise<{
     folderPath: string;
     folderName: string;
