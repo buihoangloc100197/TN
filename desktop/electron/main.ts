@@ -1861,13 +1861,202 @@ async function probeDownloadedVideo(
   return { durationSec, hasVideo };
 }
 
+const CHROME_DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+async function normalizeVideoUrl(rawUrl: string): Promise<string> {
+  let current = rawUrl;
+  try {
+    const parsed = new URL(current);
+    const host = parsed.hostname.toLowerCase();
+
+    // Giải link rút gọn v.douyin.com -> link đầy đủ
+    if (host === 'v.douyin.com' || host.endsWith('.v.douyin.com')) {
+      try {
+        const resp = await fetch(current, {
+          method: 'GET',
+          redirect: 'follow',
+          headers: { 'User-Agent': CHROME_DESKTOP_UA },
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (resp.url && resp.url.startsWith('http')) {
+          current = resp.url;
+        }
+      } catch {
+        // giữ nguyên nếu redirect lỗi
+      }
+    }
+
+    const finalParsed = new URL(current);
+    const finalHost = finalParsed.hostname.toLowerCase();
+    if (finalHost.includes('douyin.com') || finalHost.includes('iesdouyin.com')) {
+      // Chuẩn hóa mọi dạng link Douyin Web (?modal_id=..., ?vid=..., /jingxuan?modal_id=..., /share/video/...)
+      const modalId =
+        finalParsed.searchParams.get('modal_id') ||
+        finalParsed.searchParams.get('vid') ||
+        '';
+      if (/^\d{10,25}$/.test(modalId)) {
+        return `https://www.douyin.com/video/${modalId}`;
+      }
+      const pathIdMatch = finalParsed.pathname.match(/\/(?:video|note|slides)\/(\d{10,25})/);
+      if (pathIdMatch) {
+        return `https://www.douyin.com/video/${pathIdMatch[1]}`;
+      }
+    }
+  } catch {
+    // giữ nguyên URL gốc
+  }
+  return current;
+}
+
+async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
+  streamUrl: string | null;
+  title: string;
+  cookieHeader: string;
+  netscapeCookies: string;
+}> {
+  const win = new BrowserWindow({
+    show: false,
+    width: 1280,
+    height: 800,
+    webPreferences: {
+      partition: 'persist:zoren-douyin-fetcher',
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  win.webContents.setAudioMuted(true);
+  const ses = win.webContents.session;
+
+  let bestStreamUrl: string | null = null;
+  let bestStreamSize = 0;
+
+  const filter = { urls: ['https://*/*', 'http://*/*'] };
+  ses.webRequest.onHeadersReceived(filter, (details, callback) => {
+    try {
+      const url = details.url || '';
+      const status = details.statusCode || 0;
+      if (status === 200 || status === 206) {
+        const headers = details.responseHeaders || {};
+        const ctKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-type');
+        const ct = ctKey ? String(headers[ctKey]?.[0] || '').toLowerCase() : '';
+        const clKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-length');
+        const crKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-range');
+        let totalSize = clKey ? parseInt(String(headers[clKey]?.[0] || '0'), 10) || 0 : 0;
+        if (crKey) {
+          const m = String(headers[crKey]?.[0] || '').match(/\/(\d+)/);
+          if (m) totalSize = Math.max(totalSize, parseInt(m[1], 10) || 0);
+        }
+
+        const isVideoCt = ct.startsWith('video/') || ct.includes('octet-stream');
+        const isDouyinMediaHost =
+          url.includes('douyinvod.com') ||
+          url.includes('zjcdn.com') ||
+          url.includes('aweme/v1/play') ||
+          url.includes('bytevcloudapi');
+
+        if ((isVideoCt || isDouyinMediaHost) && !url.includes('.m3u8') && !url.includes('blob:')) {
+          const score = totalSize > 0 ? totalSize : isDouyinMediaHost ? 500_000 : 100_000;
+          if (!bestStreamUrl || score >= bestStreamSize) {
+            bestStreamUrl = url;
+            bestStreamSize = score;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    callback({ cancel: false });
+  });
+
+  let pageTitle = '';
+  try {
+    await win.loadURL(videoUrl, { userAgent: CHROME_DESKTOP_UA }).catch(() => {
+      // trang có thể vẫn đang chạy JS sau timeout/redirect
+    });
+
+    const deadline = Date.now() + 16_000;
+    while (Date.now() < deadline) {
+      if (win.isDestroyed()) break;
+      try {
+        const domInfo: { src?: string; title?: string } = await win.webContents.executeJavaScript(`
+          (() => {
+            const title = (document.title || '').replace(/\\s*-\\s*抖音.*$/u, '').trim();
+            const vids = Array.from(document.querySelectorAll('video, video source'));
+            let src = '';
+            for (const el of vids) {
+              const cand = el.currentSrc || el.src || el.getAttribute('src') || '';
+              if (cand && /^https?:\\/\\//i.test(cand)) {
+                src = cand;
+                break;
+              }
+            }
+            return { src, title };
+          })()
+        `);
+        if (domInfo?.title && !pageTitle) {
+          pageTitle = domInfo.title;
+        }
+        if (domInfo?.src && !bestStreamUrl) {
+          bestStreamUrl = domInfo.src;
+        }
+      } catch {
+        // ignore JS eval error during navigation
+      }
+
+      if (bestStreamUrl && bestStreamSize >= 100_000) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 800));
+    }
+
+    const cookies = await ses.cookies.get({});
+    const douyinCookies = cookies.filter(
+      (c) =>
+        (c.domain || '').includes('douyin.com') || (c.domain || '').includes('iesdouyin.com')
+    );
+    const cookieHeader = douyinCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    const netscapeLines = ['# Netscape HTTP Cookie File'];
+    for (const c of douyinCookies) {
+      const domain = c.domain || '.douyin.com';
+      const includeSub = domain.startsWith('.') ? 'TRUE' : 'FALSE';
+      const cookiePath = c.path || '/';
+      const secure = c.secure ? 'TRUE' : 'FALSE';
+      const expiry = c.expirationDate ? Math.floor(c.expirationDate) : Math.floor(Date.now() / 1000) + 86400;
+      netscapeLines.push(
+        `${domain}\t${includeSub}\t${cookiePath}\t${secure}\t${expiry}\t${c.name}\t${c.value}`
+      );
+    }
+
+    return {
+      streamUrl: bestStreamUrl,
+      title: pageTitle ? sanitizeFileName(pageTitle) : '',
+      cookieHeader,
+      netscapeCookies: netscapeLines.join('\n'),
+    };
+  } finally {
+    try {
+      ses.webRequest.onHeadersReceived(null);
+    } catch {
+      // ignore
+    }
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+  }
+}
+
 ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
-  const targetUrl = extractFirstHttpUrl(rawInput);
-  if (!targetUrl) {
+  const extractedUrl = extractFirstHttpUrl(rawInput);
+  if (!extractedUrl) {
     throw new Error(
       'Không tìm thấy đường link hợp lệ (http/https). Vui lòng dán link Douyin, TikTok, YouTube hoặc link MP4 trực tiếp.'
     );
   }
+
+  const targetUrl = await normalizeVideoUrl(extractedUrl);
 
   const downloadDir = path.join(os.tmpdir(), 'zoren_url_downloads');
   if (!fs.existsSync(downloadDir)) {
@@ -1878,14 +2067,14 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
   const outPath = path.join(downloadDir, `zoren_url_${fileTag}.mp4`);
   let resolvedTitle = '';
   let downloaded = false;
+  let electronNetscapeCookies = '';
 
   const parsedUrl = new URL(targetUrl);
   const host = parsedUrl.hostname.toLowerCase();
   const isDirectVideoExt = /\.(mp4|mov|mkv|webm|m4v|avi)(\?|$)/i.test(parsedUrl.pathname);
-  const isDouyinOrTikTok =
-    host.includes('douyin.com') ||
-    host.includes('iesdouyin.com') ||
-    host.includes('tiktok.com');
+  const isDouyin = host.includes('douyin.com') || host.includes('iesdouyin.com');
+  const isTikTok = host.includes('tiktok.com');
+  const isDouyinOrTikTok = isDouyin || isTikTok;
 
   // TẦNG 1: Link trực tiếp đuôi video (.mp4 / .mov / .webm...)
   if (isDirectVideoExt) {
@@ -1902,7 +2091,42 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
     }
   }
 
-  // TẦNG 2: Fast No-Watermark API cho Douyin & TikTok (không dính logo, rất nhanh)
+  // TẦNG 2A: Trình duyệt Chromium ngầm của Electron cho Douyin (tự tạo cookie sạch & bắt luồng MP4 gốc)
+  if (!downloaded && isDouyin) {
+    try {
+      const extracted = await extractDouyinViaHiddenElectron(targetUrl);
+      if (extracted.title) {
+        resolvedTitle = extracted.title;
+      }
+      if (extracted.netscapeCookies) {
+        electronNetscapeCookies = extracted.netscapeCookies;
+      }
+      if (extracted.streamUrl) {
+        const headers: Record<string, string> = {
+          'User-Agent': CHROME_DESKTOP_UA,
+          Referer: 'https://www.douyin.com/',
+        };
+        if (extracted.cookieHeader) {
+          headers.Cookie = extracted.cookieHeader;
+        }
+        const { sizeBytes, contentType } = await streamUrlToFile(
+          extracted.streamUrl,
+          outPath,
+          headers
+        );
+        if (sizeBytes > 20_480 && !contentType.includes('text/html')) {
+          const check = await probeDownloadedVideo(outPath);
+          if (check.hasVideo) {
+            downloaded = true;
+          }
+        }
+      }
+    } catch {
+      downloaded = false;
+    }
+  }
+
+  // TẦNG 2B: Fast No-Watermark API cho TikTok (và dự phòng Douyin)
   if (!downloaded && isDouyinOrTikTok) {
     try {
       const apiResp = await fetch(
@@ -1910,8 +2134,7 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
         {
           method: 'GET',
           headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'User-Agent': CHROME_DESKTOP_UA,
             Accept: 'application/json',
           },
           signal: AbortSignal.timeout(20_000),
@@ -1924,7 +2147,7 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
           const mediaUrl = mediaRaw.startsWith('http')
             ? mediaRaw
             : `https://www.tikwm.com${mediaRaw.startsWith('/') ? '' : '/'}${mediaRaw}`;
-          if (json?.data?.title) {
+          if (json?.data?.title && !resolvedTitle) {
             resolvedTitle = sanitizeFileName(String(json.data.title));
           }
           const { sizeBytes, contentType } = await streamUrlToFile(mediaUrl, outPath, {
@@ -1940,11 +2163,12 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
     }
   }
 
-  // TẦNG 3: Công cụ đa nền tảng cục bộ yt-dlp (YouTube, Bilibili, Facebook, Douyin dự phòng)
+  // TẦNG 3: Công cụ đa nền tảng cục bộ yt-dlp (YouTube, Bilibili, Facebook, Douyin dự phòng kèm cookie Electron)
   if (!downloaded) {
     const ytdlpBin = await ensureYtDlpBinary();
     const ffmpegDir = path.dirname(getFfmpegPath());
     const titleFile = path.join(downloadDir, `zoren_title_${fileTag}.txt`);
+    const cookieFile = path.join(downloadDir, `zoren_cookies_${fileTag}.txt`);
 
     const runYtDlp = async (extraArgs: string[] = []): Promise<void> => {
       if (fs.existsSync(outPath)) {
@@ -1979,10 +2203,14 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
     };
 
     try {
-      await runYtDlp();
+      if (electronNetscapeCookies && isDouyin) {
+        fs.writeFileSync(cookieFile, electronNetscapeCookies, 'utf8');
+        await runYtDlp(['--cookies', cookieFile, '--user-agent', CHROME_DESKTOP_UA]);
+      } else {
+        await runYtDlp();
+      }
       downloaded = fs.existsSync(outPath) && fs.statSync(outPath).size > 10_240;
     } catch (firstErr: any) {
-      // Với Douyin đôi khi cần cookie trình duyệt Edge/Chrome trên máy người dùng
       if (isDouyinOrTikTok) {
         let cookieOk = false;
         for (const browser of ['edge', 'chrome']) {
@@ -2005,13 +2233,17 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
         );
       }
     } finally {
-      if (fs.existsSync(titleFile)) {
-        try {
-          const t = fs.readFileSync(titleFile, 'utf8').trim();
-          if (t && !resolvedTitle) resolvedTitle = sanitizeFileName(t);
-          fs.unlinkSync(titleFile);
-        } catch {
-          // ignore
+      for (const tmpFile of [titleFile, cookieFile]) {
+        if (fs.existsSync(tmpFile)) {
+          try {
+            if (tmpFile === titleFile) {
+              const t = fs.readFileSync(tmpFile, 'utf8').trim();
+              if (t && !resolvedTitle) resolvedTitle = sanitizeFileName(t);
+            }
+            fs.unlinkSync(tmpFile);
+          } catch {
+            // ignore
+          }
         }
       }
     }
