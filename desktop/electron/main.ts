@@ -192,14 +192,16 @@ const CLOUD_TTS_VOICES: Record<string, { female: string; male: string }> = {
 
 function decodeAudioBufferToPcm24k(
   ffmpegBin: string,
-  mp3Buffer: Buffer
+  mp3Buffer: Buffer,
+  atempo?: number
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      ffmpegBin,
-      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ar', '24000', '-ac', '1', 'pipe:1'],
-      { windowsHide: true }
-    );
+    const args = ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0'];
+    if (atempo && atempo > 1.02 && atempo <= 1.5) {
+      args.push('-filter:a', `atempo=${atempo.toFixed(3)}`);
+    }
+    args.push('-f', 's16le', '-ar', '24000', '-ac', '1', 'pipe:1');
+    const child = spawn(ffmpegBin, args, { windowsHide: true });
     const chunks: Buffer[] = [];
     child.stdout.on('data', (c: Buffer) => chunks.push(c));
     child.on('error', reject);
@@ -209,6 +211,58 @@ function decodeAudioBufferToPcm24k(
     });
     child.stdin.end(mp3Buffer);
   });
+}
+
+function trimAndNormalizePcm24k(pcmBuf: Buffer): Float32Array {
+  const total = Math.floor(pcmBuf.length / 2);
+  if (total === 0) return new Float32Array(0);
+
+  const raw = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    raw[i] = pcmBuf.readInt16LE(i * 2) / 32768;
+  }
+
+  // 1. Cắt bỏ khoảng lặng thừa ở đầu & cuối mỗi câu TTS (tránh chiếm chỗ câu kế tiếp)
+  const silenceThreshold = 0.008;
+  let startIdx = 0;
+  while (startIdx < total && Math.abs(raw[startIdx]) < silenceThreshold) {
+    startIdx++;
+  }
+  let endIdx = total - 1;
+  while (endIdx > startIdx && Math.abs(raw[endIdx]) < silenceThreshold) {
+    endIdx--;
+  }
+  if (endIdx <= startIdx) return new Float32Array(0);
+
+  // Giữ đệm tự nhiên 20ms (480 samples) hai đầu để không bị cụt chữ
+  const pad = 480;
+  const s = Math.max(0, startIdx - pad);
+  const e = Math.min(total, endIdx + pad + 1);
+  const trimmed = raw.slice(s, e);
+
+  // 2. Chuẩn hóa âm lượng đồng đều (RMS Normalization) giữa tất cả các câu & giữa giọng Nam/Nữ
+  let sumSq = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    sumSq += trimmed[i] * trimmed[i];
+  }
+  const rms = Math.sqrt(sumSq / Math.max(1, trimmed.length));
+  if (rms > 0.002) {
+    const targetRms = 0.145;
+    const gain = Math.min(2.8, Math.max(0.45, targetRms / rms));
+    for (let i = 0; i < trimmed.length; i++) {
+      trimmed[i] = Math.max(-0.92, Math.min(0.92, trimmed[i] * gain));
+    }
+  }
+
+  // 3. Micro fade-in / fade-out 10ms (240 samples) chống tiếng "tách/pop" khi nối câu
+  const fadeLen = Math.min(240, Math.floor(trimmed.length / 4));
+  for (let i = 0; i < fadeLen; i++) {
+    const w = i / fadeLen;
+    trimmed[i] *= w;
+    trimmed[trimmed.length - 1 - i] *= w;
+  }
+
+  return trimmed;
 }
 
 function writeMonoWav24k(filePath: string, floatSamples: Float32Array): void {
@@ -248,94 +302,64 @@ function resolveVoiceAndProsody(
 ): { voiceName: string; rate: string; pitch: string; volume: string } {
   const langVoices = CLOUD_TTS_VOICES[targetLang] || CLOUD_TTS_VOICES.vi;
 
-  // 1. Chọn giọng Nam / Nữ theo phân vai AI (khi voiceMode === 'auto') hoặc theo lựa chọn cố định
+  // 1. Chọn đúng 1 cặp giọng Nam / Nữ chuẩn đồng bộ theo giới tính nhân vật đang nói
   let isMale = voiceMode === 'male';
   if (voiceMode === 'auto') {
     isMale = speaker === 'male_young' || speaker === 'male_elder';
   }
   const voiceName = isMale ? langVoices.male : langVoices.female;
 
-  // 2. Nền cao độ & nhịp đọc theo độ tuổi / giới tính nhân vật
+  // 2. Giữ âm sắc đồng bộ, tự nhiên (KHÔNG bẻ cao độ ±28Hz hay nhảy âm lượng thất thường)
   let pitchHz = 0;
-  let ratePct = 0;
-  let volPct = 0;
+  let ratePct = 2;
 
   if (voiceMode === 'auto') {
-    switch (speaker) {
-      case 'female_young':
-        pitchHz = 4;
-        ratePct = 3;
-        break;
-      case 'female_elder':
-        pitchHz = -18;
-        ratePct = -8;
-        break;
-      case 'male_young':
-        pitchHz = 5;
-        ratePct = 3;
-        break;
-      case 'male_elder':
-        pitchHz = -20;
-        ratePct = -10;
-        break;
-      case 'child':
-        pitchHz = 28;
-        ratePct = 9;
-        break;
-      default:
-        break;
+    if (speaker === 'female_elder' || speaker === 'male_elder') {
+      pitchHz = -4;
+      ratePct = -3;
+    } else if (speaker === 'child') {
+      pitchHz = 4;
+      ratePct = 4;
     }
   }
 
-  // 3. Biểu cảm ngữ điệu theo cảm xúc từng câu thoại
+  // 3. Nhịp đọc nhẹ theo cảm xúc (giữ âm lượng 0% đồng nhất toàn video)
   switch (emotion) {
     case 'angry':
-      pitchHz += 7;
-      ratePct += 10;
-      volPct += 12;
+    case 'urgent':
+      pitchHz += 2;
+      ratePct += 6;
       break;
     case 'sad':
-      pitchHz -= 7;
-      ratePct -= 10;
-      volPct -= 5;
+    case 'whisper':
+      pitchHz -= 2;
+      ratePct -= 4;
       break;
     case 'happy':
-      pitchHz += 8;
-      ratePct += 7;
-      volPct += 6;
-      break;
-    case 'urgent':
-      pitchHz += 5;
-      ratePct += 14;
-      volPct += 8;
-      break;
-    case 'whisper':
-      pitchHz -= 4;
-      ratePct -= 7;
-      volPct -= 14;
+      pitchHz += 2;
+      ratePct += 4;
       break;
     default:
       break;
   }
 
-  // 4. Tự động đẩy nhẹ nhịp đọc nếu câu dịch dài hơn khoảng thời gian sub cho phép
-  if (slotDurationSec && slotDurationSec > 0.4 && textLength && textLength > 12) {
-    const estNaturalSec = textLength / 15; // ~15 ký tự tiếng Việt / giây
-    if (estNaturalSec > slotDurationSec * 1.15) {
-      const neededBoost = Math.min(20, Math.round(((estNaturalSec / slotDurationSec) - 1) * 40));
+  // 4. Tự động đẩy nhịp đọc vừa phải nếu câu dịch dài hơn khung thời gian cho phép
+  if (slotDurationSec && slotDurationSec > 0.35 && textLength && textLength > 10) {
+    const estNaturalSec = textLength / 14.5; // ~14.5 ký tự tiếng Việt / giây
+    if (estNaturalSec > slotDurationSec * 1.05) {
+      const neededBoost = Math.min(26, Math.round(((estNaturalSec / slotDurationSec) - 1) * 55));
       ratePct += neededBoost;
     }
   }
 
-  const clampedPitch = Math.max(-30, Math.min(35, pitchHz));
-  const clampedRate = Math.max(-22, Math.min(28, ratePct));
-  const clampedVol = Math.max(-20, Math.min(20, volPct));
+  const clampedPitch = Math.max(-5, Math.min(5, pitchHz));
+  const clampedRate = Math.max(-8, Math.min(30, ratePct));
 
   return {
     voiceName,
     pitch: `${clampedPitch >= 0 ? '+' : ''}${clampedPitch}Hz`,
     rate: `${clampedRate >= 0 ? '+' : ''}${clampedRate}%`,
-    volume: `${clampedVol >= 0 ? '+' : ''}${clampedVol}%`,
+    volume: '+0%',
   };
 }
 
@@ -355,36 +379,59 @@ async function synthesizeCloudTtsTrack(
   outWavPath: string,
   cloudApi?: { apiBaseUrl?: string; authToken?: string; jobToken?: string }
 ): Promise<number> {
-  const validSegments = (segments || []).filter(
-    (s) => s.translatedText && s.translatedText.trim().length > 0
-  );
+  // Sắp xếp nghiêm ngặt theo mốc thời gian tăng dần để chống đè tiếng giữa các dòng
+  const validSegments = (segments || [])
+    .filter((s) => s.translatedText && s.translatedText.trim().length > 0)
+    .slice()
+    .sort((a, b) => Number(a.start || 0) - Number(b.start || 0));
   if (validSegments.length === 0) return 0;
 
   const sampleRate = 24000;
   const maxEnd = Math.max(
-    totalDurationSec,
-    ...validSegments.map((s) => Number(s.end || 0) + 3)
+    totalDurationSec + 2,
+    ...validSegments.map((s) => Number(s.end || 0) + 4)
   );
   const timeline = new Float32Array(Math.ceil(maxEnd * sampleRate));
 
+  // Tính tổng ký tự: nếu video dài (> 5.500 ký tự) dùng 1 hệ giọng đồng nhất từ đầu đến cuối
+  // để tránh tình trạng 20 câu đầu giọng ElevenLabs, câu 21 đột ngột nhảy sang giọng khác!
+  const totalChars = validSegments.reduce(
+    (acc, s) => acc + s.translatedText.trim().length,
+    0
+  );
+  let elevenLabsActive =
+    totalChars <= 5500 &&
+    Boolean(cloudApi?.apiBaseUrl && cloudApi?.authToken && cloudApi?.jobToken);
+
   let completed = 0;
   let synthesizedCount = 0;
-  let elevenLabsActive = Boolean(
-    cloudApi?.apiBaseUrl && cloudApi?.authToken && cloudApi?.jobToken
-  );
   let elevenLabsUsedCount = 0;
   const CONCURRENCY = elevenLabsActive ? 4 : 10;
 
+  // Bước 1: Tổng hợp & chuẩn hóa từng câu (song song) kèm nén thời lượng atempo nếu vượt khung câu kế tiếp
+  const clips: Array<Float32Array | null> = new Array(validSegments.length).fill(null);
+
   for (let i = 0; i < validSegments.length; i += CONCURRENCY) {
-    const batch = validSegments.slice(i, i + CONCURRENCY);
+    const batchIndices = Array.from(
+      { length: Math.min(CONCURRENCY, validSegments.length - i) },
+      (_, k) => i + k
+    );
     await Promise.all(
-      batch.map(async (seg) => {
+      batchIndices.map(async (idx) => {
+        const seg = validSegments[idx];
+        const nextSeg = idx + 1 < validSegments.length ? validSegments[idx + 1] : null;
         const cleanText = seg.translatedText.replace(/\s+/g, ' ').trim();
         if (!cleanText) return;
-        const slotSec = Math.max(0.5, Number(seg.end || 0) - Number(seg.start || 0));
+
+        // Cửa sổ an toàn tối đa trước khi câu kế tiếp bắt đầu (trừ 60ms khoảng thở)
+        const ownDur = Math.max(0.45, Number(seg.end || 0) - Number(seg.start || 0));
+        const maxWindowSec = nextSeg
+          ? Math.max(0.45, Number(nextSeg.start || 0) - Number(seg.start || 0) - 0.06)
+          : ownDur + 1.0;
+
         let mp3Buf: Buffer | null = null;
 
-        // 1. Ưu tiên gọi ElevenLabs Cloud Voice AI qua Backend (giọng cảm xúc tự nhiên 9.8/10)
+        // 1. Ưu tiên ElevenLabs API (khi video ngắn nằm trọn trong hạn mức để đồng bộ 1 giọng)
         if (elevenLabsActive && cloudApi?.apiBaseUrl && cloudApi?.authToken) {
           try {
             const effectiveSpeaker =
@@ -413,25 +460,24 @@ async function synthesizeCloudTtsTrack(
                 mp3Buf = Buffer.from(json.data.audioBase64, 'base64');
                 elevenLabsUsedCount++;
               } else if (json?.data?.provider === 'fallback') {
-                // Hết credit hoặc chưa bật quyền ElevenLabs -> tự động chuyển sang Microsoft Cloud Neural miễn phí
                 elevenLabsActive = false;
               }
             } else {
               elevenLabsActive = false;
             }
           } catch {
-            // Lỗi mạng tạm thời -> fallback Microsoft Cloud Neural cho câu này
+            // fallback
           }
         }
 
-        // 2. Fallback tự động sang Microsoft Cloud Neural TTS API (miễn phí không giới hạn)
+        // 2. Hệ giọng đồng bộ Nam/Nữ (vi-VN-NamMinhNeural / vi-VN-HoaiMyNeural)
         if (!mp3Buf || mp3Buf.length === 0) {
           const profile = resolveVoiceAndProsody(
             targetLang,
             voiceGender,
             seg.speaker,
             seg.emotion,
-            slotSec,
+            maxWindowSec,
             cleanText.length
           );
           const tts = new MsEdgeTTS();
@@ -463,16 +509,30 @@ async function synthesizeCloudTtsTrack(
 
         try {
           if (mp3Buf && mp3Buf.length > 0) {
-            const pcmBuf = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf);
-            const startSample = Math.max(0, Math.floor(Number(seg.start || 0) * sampleRate));
-            const count = Math.floor(pcmBuf.length / 2);
-            for (let k = 0; k < count; k++) {
-              const idx = startSample + k;
-              if (idx >= timeline.length) break;
-              const sample = pcmBuf.readInt16LE(k * 2) / 32768;
-              timeline[idx] = Math.max(-1, Math.min(1, timeline[idx] + sample));
+            const rawPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf);
+            let samples = trimAndNormalizePcm24k(rawPcm);
+            const clipSec = samples.length / sampleRate;
+
+            // Nếu câu đọc vẫn dài hơn khoảng trống trước câu sau -> tăng tốc mượt giữ nguyên cao độ (atempo)
+            if (clipSec > maxWindowSec * 1.04 && maxWindowSec >= 0.45) {
+              const ratio = Math.min(1.42, clipSec / maxWindowSec);
+              if (ratio > 1.04) {
+                try {
+                  const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, ratio);
+                  const fittedSamples = trimAndNormalizePcm24k(fittedPcm);
+                  if (fittedSamples.length > 0) {
+                    samples = fittedSamples;
+                  }
+                } catch {
+                  // giữ bản gốc nếu atempo lỗi
+                }
+              }
             }
-            synthesizedCount++;
+
+            if (samples.length > 0) {
+              clips[idx] = samples;
+              synthesizedCount++;
+            }
           }
         } catch {
           // ignore decode error
@@ -482,18 +542,69 @@ async function synthesizeCloudTtsTrack(
       })
     );
 
-    const pct = Math.min(99, Math.round((completed / validSegments.length) * 100));
+    const pct = Math.min(98, Math.round((completed / validSegments.length) * 100));
     const providerLabel =
       elevenLabsUsedCount > 0
         ? 'ElevenLabs Expressive AI'
-        : 'Cloud Neural TTS API';
+        : 'Đồng bộ Giọng Nam/Nữ Neural TTS';
     sendProcessProgress({
       phase: 'tts-dubbing',
       percent: pct,
       currentTimeSec: completed,
       totalDurationSec: validSegments.length,
-      message: `Đang gọi ${providerLabel} (Phân vai & Ngữ điệu cảm xúc): ${completed} / ${validSegments.length} câu (${pct}%)`,
+      message: `Đang tổng hợp ${providerLabel} (Chống đè tiếng & Chuẩn hóa âm lượng): ${completed} / ${validSegments.length} câu (${pct}%)`,
     });
+  }
+
+  // Bước 2: Ghép tuần tự lên timeline — ĐẢM BẢO TUYỆT ĐỐI 0% ĐÈ TIẾNG GIỮA CÁC DÒNG!
+  const minGapSamples = Math.floor(0.055 * sampleRate); // 55ms khoảng thở sạch giữa 2 câu
+  const maxNudgeSamples = Math.floor(0.32 * sampleRate); // cho phép dịch nhẹ tối đa 0.32s nếu câu trước vừa dứt
+  let cursorSample = 0;
+
+  for (let i = 0; i < validSegments.length; i++) {
+    const samples = clips[i];
+    if (!samples || samples.length === 0) continue;
+
+    const seg = validSegments[i];
+    const nextSeg = i + 1 < validSegments.length ? validSegments[i + 1] : null;
+    const idealStart = Math.max(0, Math.floor(Number(seg.start || 0) * sampleRate));
+
+    // Không bao giờ bắt đầu trước khi câu trước đã kết thúc + 55ms khoảng thở
+    let startSample = idealStart;
+    if (cursorSample > 0 && startSample < cursorSample + minGapSamples) {
+      startSample = Math.min(
+        cursorSample + minGapSamples,
+        idealStart + maxNudgeSamples
+      );
+      if (startSample < cursorSample) {
+        startSample = cursorSample;
+      }
+    }
+
+    // Giới hạn điểm kết thúc để không bao giờ tràn đè lên câu kế tiếp
+    let maxAllowedSamples = samples.length;
+    if (nextSeg) {
+      const nextIdealStart = Math.floor(Number(nextSeg.start || 0) * sampleRate);
+      const hardEnd = nextIdealStart + Math.floor(0.18 * sampleRate) - minGapSamples;
+      if (hardEnd > startSample + Math.floor(0.25 * sampleRate)) {
+        maxAllowedSamples = Math.min(samples.length, hardEnd - startSample);
+      }
+    }
+
+    const writeLen = Math.min(maxAllowedSamples, timeline.length - startSample);
+    if (writeLen <= 0) continue;
+
+    // Ghi trực tiếp (KHÔNG cộng dồn +=) + fade-out mượt 25ms nếu phải cắt mép
+    const tailFade = writeLen < samples.length ? Math.min(600, Math.floor(writeLen / 3)) : 0;
+    for (let k = 0; k < writeLen; k++) {
+      let v = samples[k];
+      if (tailFade > 0 && k >= writeLen - tailFade) {
+        v *= (writeLen - k) / tailFade;
+      }
+      timeline[startSample + k] = v;
+    }
+
+    cursorSample = startSample + writeLen;
   }
 
   if (synthesizedCount > 0) {
@@ -503,7 +614,7 @@ async function synthesizeCloudTtsTrack(
       percent: 100,
       currentTimeSec: validSegments.length,
       totalDurationSec: validSegments.length,
-      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng AI đa nhân vật (Giọng Việt nổi bật / Âm nền gốc 10%)`,
+      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng đồng bộ Nam/Nữ (0% đè tiếng / Âm lượng chuẩn hóa)`,
     });
   }
   return synthesizedCount;

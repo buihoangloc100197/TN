@@ -852,8 +852,9 @@ export class DesktopController {
       `You are a senior Vietnamese & multilingual film dubbing translator and voice director. ` +
       `Translate ALL subtitle lines from ${sourceLang} to natural, idiomatic, spoken ${targetName} with natural rhythm and punctuation so voice actors sound completely human and emotional.` +
       vietnameseStyleRules +
-      `\nFor EACH line, also infer from dialogue context, pronouns, and titles:\n` +
-      `- "speaker": one of "female_young", "male_young", "female_elder", "male_elder", "child"\n` +
+      `\nFor EACH line, carefully track WHO is speaking across the dialogue (male vs female) using pronouns, titles, and conversation turns:\n` +
+      `- "speaker": one of "female_young", "male_young", "female_elder", "male_elder", "child".\n` +
+      `  * IMPORTANT GENDER RULE: Keep the SAME gender for consecutive lines spoken by the same person (e.g. a narrator or one character speaking multiple sentences in a row). Only switch between male and female when the dialogue actually changes speaker (e.g. "Anh ơi..." -> female_young, reply "Em đừng lo..." -> male_young).\n` +
       `- "emotion": one of "neutral", "sad", "angry", "happy", "urgent", "whisper"\n` +
       `Keep exact "id" for every input line. Return ONLY a valid JSON array: [{"id": number, "translated": string, "speaker": string, "emotion": string}]. No markdown, no <think> block, no extra explanation.`;
 
@@ -1051,15 +1052,18 @@ export class DesktopController {
       await Promise.all(cleanupWorkers);
     }
 
+    let lastKnownSpeaker: SpeakerArchetype = 'female_young';
     const merged: TranslatedSegment[] = segments.map((s) => {
       const entry = translatedMap.get(s.id);
+      const spk = entry?.speaker || lastKnownSpeaker;
+      lastKnownSpeaker = spk;
       return {
         id: s.id,
         start: s.start,
         end: s.end,
         originalText: s.text,
         translatedText: entry?.text || s.text,
-        speaker: entry?.speaker,
+        speaker: spk,
         emotion: entry?.emotion || 'neutral',
       };
     });
