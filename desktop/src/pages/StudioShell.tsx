@@ -41,6 +41,11 @@ export const StudioShell: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [activeJob, setActiveJob] = useState<{
+    active: boolean;
+    label: string;
+    percent: number;
+  }>({ active: false, label: '', percent: 0 });
   const manualCheckRef = useRef(false);
 
   useEffect(() => {
@@ -135,7 +140,17 @@ export const StudioShell: React.FC = () => {
     {
       key: 'new-project',
       icon: <PlusCircleOutlined />,
-      label: 'Tạo dự án mới',
+      label: (
+        <span className="flex items-center justify-between gap-2">
+          <span>Tạo dự án mới</span>
+          {activeJob.active && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-cyan-300 bg-cyan-500/20 border border-cyan-400/40 rounded-full px-1.5 py-0.5 leading-none">
+              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+              {activeJob.percent}%
+            </span>
+          )}
+        </span>
+      ),
     },
     { key: 'projects', icon: <FolderOutlined />, label: 'Dự án của tôi' },
     { key: 'billing', icon: <WalletOutlined />, label: 'Nạp phút & Gói cước' },
@@ -178,12 +193,30 @@ export const StudioShell: React.FC = () => {
 
       <Layout className="min-w-0">
         <Header className="!px-4 sm:!px-6 border-b border-slate-800/80 flex items-center justify-between gap-2">
-          <Button
-            type="text"
-            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            onClick={() => setCollapsed(!collapsed)}
-            className="text-slate-300"
-          />
+          <div className="flex items-center gap-3 min-w-0">
+            <Button
+              type="text"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed(!collapsed)}
+              className="text-slate-300 shrink-0"
+            />
+            {activeJob.active && activeTab !== 'new-project' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('new-project')}
+                className="flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-medium transition-all truncate max-w-[360px]"
+              >
+                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse shrink-0" />
+                <span className="truncate">{activeJob.label}</span>
+                <span className="font-bold text-cyan-300 shrink-0">
+                  {activeJob.percent}%
+                </span>
+                <span className="text-[11px] text-cyan-400 underline shrink-0 hidden md:inline">
+                  Xem tiến trình
+                </span>
+              </button>
+            )}
+          </div>
 
           <Space size={12}>
             <Tooltip title="Kiểm tra & tải bản cập nhật mới ngay">
@@ -249,9 +282,13 @@ export const StudioShell: React.FC = () => {
             {activeTab === 'dashboard' && (
               <DashboardPage onNavigate={setActiveTab} />
             )}
-            {activeTab === 'new-project' && (
-              <NewProjectPage onNavigate={setActiveTab} />
-            )}
+            {/* Giữ NewProjectPage luôn mount để tiến trình xử lý video / tải URL / thư mục phim KHÔNG BAO GIỜ bị mất khi chuyển tab */}
+            <div className={activeTab === 'new-project' ? 'block' : 'hidden'}>
+              <NewProjectPage
+                onNavigate={setActiveTab}
+                onJobStateChange={setActiveJob}
+              />
+            </div>
             {activeTab === 'projects' && (
               <ProjectsPage onNavigate={setActiveTab} />
             )}

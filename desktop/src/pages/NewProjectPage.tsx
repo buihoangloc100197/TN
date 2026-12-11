@@ -117,7 +117,12 @@ function nowTimeString(): string {
 
 export const NewProjectPage: React.FC<{
   onNavigate: (tab: string) => void;
-}> = ({ onNavigate }) => {
+  onJobStateChange?: (state: {
+    active: boolean;
+    label: string;
+    percent: number;
+  }) => void;
+}> = ({ onNavigate, onJobStateChange }) => {
   const { message, notification } = AntdApp.useApp();
   const { user, token, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
     useAuthStore();
@@ -269,6 +274,27 @@ export const NewProjectPage: React.FC<{
 
   const remainingMinutes = user?.so_phut_con_lai ?? 0;
   const hasEnoughMinutes = remainingMinutes >= estimatedMinutes;
+
+  useEffect(() => {
+    if (!onJobStateChange) return;
+    if (downloadingUrl) {
+      onJobStateChange({
+        active: true,
+        label: 'Đang tải video từ đường link...',
+        percent: 15,
+      });
+    } else if (running) {
+      onJobStateChange({
+        active: true,
+        label: projectTitle
+          ? `Đang xử lý: ${projectTitle.slice(0, 28)}`
+          : 'Đang xử lý video AI...',
+        percent: progress,
+      });
+    } else {
+      onJobStateChange({ active: false, label: '', percent: 0 });
+    }
+  }, [onJobStateChange, downloadingUrl, running, projectTitle, progress]);
 
   const formattedFileSize = useMemo(() => {
     if (!selectedFile) return '';
