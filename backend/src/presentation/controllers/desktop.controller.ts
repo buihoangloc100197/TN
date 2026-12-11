@@ -750,6 +750,39 @@ export class DesktopController {
     };
   }
 
+  private polishTranslatedLine(text: string, targetLang: string): string {
+    let out = String(text || '').trim();
+    if (!out) return out;
+    // Chuẩn hóa dấu câu toàn chiều rộng (tiếng Trung/Nhật) sang dấu câu chuẩn
+    out = out
+      .replace(/，/g, ', ')
+      .replace(/。/g, '. ')
+      .replace(/！/g, '! ')
+      .replace(/？/g, '? ')
+      .replace(/：/g, ': ')
+      .replace(/；/g, '; ')
+      .replace(/[（【]/g, '(')
+      .replace(/[）】]/g, ')')
+      .replace(/[「」『』《》“”]/g, '"')
+      .replace(/、/g, ', ')
+      .replace(/\s+([,.\?!;:])/g, '$1')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    if (targetLang === 'vi') {
+      // Loại bỏ một số cụm dịch máy sát chữ phổ biến để giọng đọc tự nhiên hơn
+      out = out
+        .replace(/\bCái này là\b/g, 'Đây là')
+        .replace(/\bcái này là\b/g, 'đây là')
+        .replace(/\bkhông có vấn đề gì cả\b/gi, 'không sao đâu')
+        .replace(/\btiến hành kiểm tra\b/gi, 'kiểm tra')
+        .replace(/\btiến hành xử lý\b/gi, 'xử lý')
+        .replace(/\brất là\b/gi, 'rất')
+        .replace(/\bở trong\b/gi, 'trong');
+    }
+    return out;
+  }
+
   private async translateSegmentsRotating(
     segments: Array<{ id: number; start: number; end: number; text: string }>,
     sourceLang: string,
@@ -765,13 +798,14 @@ export class DesktopController {
     const groqModels = Array.from(
       new Set(
         [
-          // Ưu tiên qwen/qwen3.8-27b & openai/gpt-oss-120b (tránh model cũ llama-3.3-70b-versatile đã ngưng)
+          // Ưu tiên các model đa ngôn ngữ chuẩn đang hoạt động trên Groq (Qwen3-32B cực giỏi Trung->Việt, GPT-OSS-120B, Llama 3.3 70B)
           configuredGroqModel &&
-          configuredGroqModel !== 'llama-3.3-70b-versatile'
+          configuredGroqModel !== 'qwen/qwen3.8-27b'
             ? configuredGroqModel
-            : 'qwen/qwen3.8-27b',
-          'qwen/qwen3.8-27b',
+            : 'qwen/qwen3-32b',
+          'qwen/qwen3-32b',
           'openai/gpt-oss-120b',
+          'llama-3.3-70b-versatile',
           'openai/gpt-oss-20b',
         ].filter(Boolean)
       )
@@ -804,13 +838,24 @@ export class DesktopController {
         : null,
     ].filter(Boolean) as Array<{ name: string; url: string; key: string; model: string }>;
 
+    const vietnameseStyleRules =
+      targetLang === 'vi'
+        ? `\nQUY TẮC BẮT BUỘC KHI DỊCH SANG TIẾNG VIỆT (LỒNG TIẾNG THUẦN VIỆT 100%):\n` +
+          `1. Dịch THOÁT Ý theo đúng văn nói đời thường của người Việt Nam, ngắn gọn, tự nhiên như diễn viên lồng tiếng thật. TUYỆT ĐỐI KHÔNG dịch sát chữ (word-by-word) và KHÔNG dịch kiểu convert Hán-Việt cứng nhắc.\n` +
+          `2. Xưng hô linh hoạt và NHẤT QUÁN theo đúng quan hệ nhân vật trong mạch thoại (anh/em, cậu/tớ, tao/mày, con/bố mẹ, chú/cháu, cô/chú, sếp/em, tôi/anh, tôi/cô...). KHÔNG dùng máy móc "tôi - bạn" cho mọi tình huống; KHÔNG dùng "ngươi/ta/hắn ta" trừ khi bối cảnh chắc chắn là phim cổ trang/kiếm hiệp.\n` +
+          `3. Bỏ cấu trúc câu dịch máy rườm rà (ví dụ: không viết "Bạn có biết hay không?" -> viết "Cậu có biết không?"; không viết "Ở trong phòng có một người" -> viết "Trong phòng có người"; không viết "Cái này là..." -> viết "Đây là...").\n` +
+          `4. Chuyển hoàn toàn thành ngữ, khẩu ngữ, tiếng lóng nước ngoài sang cách nói tự nhiên của người Việt (ví dụ: "没事" -> "Không sao đâu", "算了" -> "Thôi bỏ đi", "天啊/卧槽" -> "Trời đất ơi!", "厉害/666" -> "Đỉnh thật!").\n` +
+          `5. Tuyệt đối KHÔNG để sót bất kỳ ký tự tiếng Trung/Nhật/Hàn, Pinyin hay dấu câu tiếng Trung (，。！？「」《》). Dùng dấu phẩy, chấm hỏi, chấm than hợp lý để giọng đọc AI ngắt nghỉ có cảm xúc.\n`
+        : '';
+
     const systemPrompt =
-      `You are a professional drama dubbing translator and voice director. ` +
-      `Translate all subtitle lines from ${sourceLang} to natural, expressive, spoken ${targetName} with proper punctuation (commas, question marks, exclamation marks, ellipsis) so voice actors sound emotional and natural. ` +
-      `For EACH line, also infer from dialogue context, pronouns, and titles:\n` +
+      `You are a senior Vietnamese & multilingual film dubbing translator and voice director. ` +
+      `Translate ALL subtitle lines from ${sourceLang} to natural, idiomatic, spoken ${targetName} with natural rhythm and punctuation so voice actors sound completely human and emotional.` +
+      vietnameseStyleRules +
+      `\nFor EACH line, also infer from dialogue context, pronouns, and titles:\n` +
       `- "speaker": one of "female_young", "male_young", "female_elder", "male_elder", "child"\n` +
       `- "emotion": one of "neutral", "sad", "angry", "happy", "urgent", "whisper"\n` +
-      `Return ONLY a valid JSON array of objects: [{"id": number, "translated": string, "speaker": string, "emotion": string}]. No markdown or extra text.`;
+      `Keep exact "id" for every input line. Return ONLY a valid JSON array: [{"id": number, "translated": string, "speaker": string, "emotion": string}]. No markdown, no <think> block, no extra explanation.`;
 
     // Chia nhỏ từng lô 25 câu + xoay vòng tự động qua các pool model miễn phí (Groq Qwen -> GPT-OSS-120B -> GPT-OSS-20B -> OpenRouter)
     const BATCH_SIZE = 25;
@@ -855,14 +900,14 @@ export class DesktopController {
             },
             body: JSON.stringify({
               model: provider.model,
-              temperature: 0.2,
+              temperature: targetLang === 'vi' ? 0.35 : 0.25,
               messages: [
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: JSON.stringify(compactInput) },
               ],
             }),
-            // Cắt kết nối cứng sau 20 giây nếu nhà cung cấp AI bị treo mạng -> lập tức chuyển model khác, không bao giờ gây timeout 120s
-            signal: AbortSignal.timeout(20_000),
+            // Cắt kết nối cứng sau 22 giây nếu nhà cung cấp AI bị treo mạng -> lập tức chuyển model khác, không bao giờ gây timeout 120s
+            signal: AbortSignal.timeout(22_000),
           });
 
           if (!resp.ok) {
@@ -872,7 +917,9 @@ export class DesktopController {
             continue;
           }
           const json: any = await resp.json();
-          const content = String(json?.choices?.[0]?.message?.content || '').trim();
+          const rawContent = String(json?.choices?.[0]?.message?.content || '').trim();
+          // Loại bỏ khối suy luận <think>...</think> (nếu Qwen3/GPT-OSS trả ra) trước khi trích JSON
+          const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
           const match = content.match(/\[[\s\S]*\]/);
           if (!match) continue;
 
@@ -897,7 +944,7 @@ export class DesktopController {
                 ? (item.emotion as EmotionTone)
                 : 'neutral';
               translatedMap.set(item.id, {
-                text: item.translated.trim(),
+                text: this.polishTranslatedLine(item.translated, targetLang),
                 speaker: spk,
                 emotion: emo,
               });
@@ -988,7 +1035,7 @@ export class DesktopController {
                 if (tr) {
                   const prev = translatedMap.get(seg.id);
                   translatedMap.set(seg.id, {
-                    text: tr,
+                    text: this.polishTranslatedLine(tr, targetLang),
                     speaker: prev?.speaker,
                     emotion: prev?.emotion || 'neutral',
                   });
