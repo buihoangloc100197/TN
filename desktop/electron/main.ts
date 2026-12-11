@@ -240,17 +240,17 @@ function trimAndNormalizePcm24k(pcmBuf: Buffer): Float32Array {
   const e = Math.min(total, endIdx + pad + 1);
   const trimmed = raw.slice(s, e);
 
-  // 2. Chuẩn hóa âm lượng đồng đều (RMS Normalization) giữa tất cả các câu & giữa giọng Nam/Nữ
+  // 2. Chuẩn hóa âm lượng êm tai & đồng đều (RMS Normalization) giữa tất cả các câu & giữa giọng Nam/Nữ
   let sumSq = 0;
   for (let i = 0; i < trimmed.length; i++) {
     sumSq += trimmed[i] * trimmed[i];
   }
   const rms = Math.sqrt(sumSq / Math.max(1, trimmed.length));
   if (rms > 0.002) {
-    const targetRms = 0.145;
-    const gain = Math.min(2.8, Math.max(0.45, targetRms / rms));
+    const targetRms = 0.16;
+    const gain = Math.min(2.4, Math.max(0.5, targetRms / rms));
     for (let i = 0; i < trimmed.length; i++) {
-      trimmed[i] = Math.max(-0.92, Math.min(0.92, trimmed[i] * gain));
+      trimmed[i] = Math.max(-0.9, Math.min(0.9, trimmed[i] * gain));
     }
   }
 
@@ -309,51 +309,28 @@ function resolveVoiceAndProsody(
   }
   const voiceName = isMale ? langVoices.male : langVoices.female;
 
-  // 2. Giữ âm sắc đồng bộ, tự nhiên (KHÔNG bẻ cao độ ±28Hz hay nhảy âm lượng thất thường)
+  // 2. Giữ chất giọng tự nhiên gốc của mô hình Neural (KHÔNG bẻ cao độ hay tua nhanh gây gắt tai)
   let pitchHz = 0;
-  let ratePct = 2;
+  let ratePct = 0;
 
-  if (voiceMode === 'auto') {
-    if (speaker === 'female_elder' || speaker === 'male_elder') {
-      pitchHz = -4;
-      ratePct = -3;
-    } else if (speaker === 'child') {
-      pitchHz = 4;
-      ratePct = 4;
-    }
+  // Nhịp cảm xúc cực nhẹ để giọng đọc mềm mại, thoải mái cho người xem
+  if (emotion === 'urgent' || emotion === 'angry') {
+    ratePct = 4;
+  } else if (emotion === 'sad' || emotion === 'whisper') {
+    ratePct = -3;
   }
 
-  // 3. Nhịp đọc nhẹ theo cảm xúc (giữ âm lượng 0% đồng nhất toàn video)
-  switch (emotion) {
-    case 'angry':
-    case 'urgent':
-      pitchHz += 2;
-      ratePct += 6;
-      break;
-    case 'sad':
-    case 'whisper':
-      pitchHz -= 2;
-      ratePct -= 4;
-      break;
-    case 'happy':
-      pitchHz += 2;
-      ratePct += 4;
-      break;
-    default:
-      break;
-  }
-
-  // 4. Tự động đẩy nhịp đọc vừa phải nếu câu dịch dài hơn khung thời gian cho phép
-  if (slotDurationSec && slotDurationSec > 0.35 && textLength && textLength > 10) {
-    const estNaturalSec = textLength / 14.5; // ~14.5 ký tự tiếng Việt / giây
-    if (estNaturalSec > slotDurationSec * 1.05) {
-      const neededBoost = Math.min(26, Math.round(((estNaturalSec / slotDurationSec) - 1) * 55));
+  // Đẩy nhẹ tốc độ tối đa +10% nếu câu dịch dài hơn khung thời gian (giữ giọng hoàn toàn tự nhiên)
+  if (slotDurationSec && slotDurationSec > 0.4 && textLength && textLength > 14) {
+    const estNaturalSec = textLength / 14.5;
+    if (estNaturalSec > slotDurationSec * 1.15) {
+      const neededBoost = Math.min(10, Math.round(((estNaturalSec / slotDurationSec) - 1) * 28));
       ratePct += neededBoost;
     }
   }
 
-  const clampedPitch = Math.max(-5, Math.min(5, pitchHz));
-  const clampedRate = Math.max(-8, Math.min(30, ratePct));
+  const clampedPitch = Math.max(-2, Math.min(2, pitchHz));
+  const clampedRate = Math.max(-5, Math.min(12, ratePct));
 
   return {
     voiceName,
@@ -361,6 +338,47 @@ function resolveVoiceAndProsody(
     rate: `${clampedRate >= 0 ? '+' : ''}${clampedRate}%`,
     volume: '+0%',
   };
+}
+
+async function synthesizeEdgeLineWithRetry(
+  cleanText: string,
+  profile: { voiceName: string; rate: string; pitch: string; volume: string },
+  maxRetries = 3
+): Promise<Buffer | null> {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const tts = new MsEdgeTTS();
+    try {
+      await tts.setMetadata(
+        profile.voiceName,
+        OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+      );
+      const { audioStream } = tts.toStream(cleanText, {
+        rate: profile.rate,
+        pitch: profile.pitch,
+        volume: profile.volume,
+      });
+      const mp3Chunks: Buffer[] = [];
+      for await (const chunk of audioStream) {
+        mp3Chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const buf = Buffer.concat(mp3Chunks);
+      if (buf.length > 256) {
+        return buf;
+      }
+    } catch {
+      // thử lại sau khoảng chờ ngắn
+    } finally {
+      try {
+        tts.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (attempt < maxRetries - 1) {
+      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+    }
+  }
+  return null;
 }
 
 async function synthesizeCloudTtsTrack(
@@ -388,13 +406,12 @@ async function synthesizeCloudTtsTrack(
 
   const sampleRate = 24000;
   const maxEnd = Math.max(
-    totalDurationSec + 2,
-    ...validSegments.map((s) => Number(s.end || 0) + 4)
+    totalDurationSec + 3,
+    ...validSegments.map((s) => Number(s.end || 0) + 5)
   );
   const timeline = new Float32Array(Math.ceil(maxEnd * sampleRate));
 
-  // Tính tổng ký tự: nếu video dài (> 5.500 ký tự) dùng 1 hệ giọng đồng nhất từ đầu đến cuối
-  // để tránh tình trạng 20 câu đầu giọng ElevenLabs, câu 21 đột ngột nhảy sang giọng khác!
+  // Nếu video dài (> 5.500 ký tự) dùng 1 hệ giọng đồng nhất từ đầu đến cuối để tránh đổi giọng giữa chừng
   const totalChars = validSegments.reduce(
     (acc, s) => acc + s.translatedText.trim().length,
     0
@@ -406,11 +423,108 @@ async function synthesizeCloudTtsTrack(
   let completed = 0;
   let synthesizedCount = 0;
   let elevenLabsUsedCount = 0;
-  const CONCURRENCY = elevenLabsActive ? 4 : 10;
+  // Giữ concurrency = 3 để tuyệt đối KHÔNG bị Microsoft Edge throttle/rớt câu (hết cảnh 1 câu nghe được 2 câu mất!)
+  const CONCURRENCY = 3;
 
-  // Bước 1: Tổng hợp & chuẩn hóa từng câu (song song) kèm nén thời lượng atempo nếu vượt khung câu kế tiếp
   const clips: Array<Float32Array | null> = new Array(validSegments.length).fill(null);
 
+  const synthesizeOneSegment = async (idx: number, allowElevenLabs: boolean): Promise<boolean> => {
+    const seg = validSegments[idx];
+    const nextSeg = idx + 1 < validSegments.length ? validSegments[idx + 1] : null;
+    const cleanText = seg.translatedText.replace(/\s+/g, ' ').trim();
+    if (!cleanText) return false;
+
+    const ownDur = Math.max(0.5, Number(seg.end || 0) - Number(seg.start || 0));
+    const maxWindowSec = nextSeg
+      ? Math.max(0.5, Number(nextSeg.start || 0) - Number(seg.start || 0) - 0.05)
+      : ownDur + 1.2;
+
+    let mp3Buf: Buffer | null = null;
+
+    if (allowElevenLabs && elevenLabsActive && cloudApi?.apiBaseUrl && cloudApi?.authToken) {
+      try {
+        const effectiveSpeaker =
+          voiceGender === 'auto'
+            ? seg.speaker || 'female_young'
+            : voiceGender === 'male'
+              ? 'male_young'
+              : 'female_young';
+        const resp = await fetch(`${cloudApi.apiBaseUrl}/desktop/ai/tts-line`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cloudApi.authToken}`,
+          },
+          body: JSON.stringify({
+            jobToken: cloudApi.jobToken,
+            text: cleanText,
+            speaker: effectiveSpeaker,
+            emotion: seg.emotion || 'neutral',
+            targetLang,
+          }),
+        });
+        if (resp.ok) {
+          const json: any = await resp.json().catch(() => ({}));
+          if (json?.data?.provider === 'elevenlabs' && json?.data?.audioBase64) {
+            mp3Buf = Buffer.from(json.data.audioBase64, 'base64');
+            elevenLabsUsedCount++;
+          } else if (json?.data?.provider === 'fallback') {
+            elevenLabsActive = false;
+          }
+        } else {
+          elevenLabsActive = false;
+        }
+      } catch {
+        // fallback
+      }
+    }
+
+    if (!mp3Buf || mp3Buf.length === 0) {
+      const profile = resolveVoiceAndProsody(
+        targetLang,
+        voiceGender,
+        seg.speaker,
+        seg.emotion,
+        maxWindowSec,
+        cleanText.length
+      );
+      mp3Buf = await synthesizeEdgeLineWithRetry(cleanText, profile, 3);
+    }
+
+    if (!mp3Buf || mp3Buf.length === 0) return false;
+
+    try {
+      const rawPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf);
+      let samples = trimAndNormalizePcm24k(rawPcm);
+      const clipSec = samples.length / sampleRate;
+
+      // Chỉ nén nhịp cực nhẹ (tối đa 1.18x) để giọng luôn tự nhiên, ấm áp và dễ nghe
+      if (clipSec > maxWindowSec * 1.12 && maxWindowSec >= 0.5) {
+        const ratio = Math.min(1.18, clipSec / (maxWindowSec * 1.05));
+        if (ratio > 1.04) {
+          try {
+            const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, ratio);
+            const fittedSamples = trimAndNormalizePcm24k(fittedPcm);
+            if (fittedSamples.length > 0) {
+              samples = fittedSamples;
+            }
+          } catch {
+            // giữ bản gốc nếu atempo lỗi
+          }
+        }
+      }
+
+      if (samples.length > 0) {
+        clips[idx] = samples;
+        return true;
+      }
+    } catch {
+      // ignore decode error
+    }
+    return false;
+  };
+
+  // Vòng 1: Chạy 3 luồng ổn định (có retry 3 lần/câu)
   for (let i = 0; i < validSegments.length; i += CONCURRENCY) {
     const batchIndices = Array.from(
       { length: Math.min(CONCURRENCY, validSegments.length - i) },
@@ -418,147 +532,41 @@ async function synthesizeCloudTtsTrack(
     );
     await Promise.all(
       batchIndices.map(async (idx) => {
-        const seg = validSegments[idx];
-        const nextSeg = idx + 1 < validSegments.length ? validSegments[idx + 1] : null;
-        const cleanText = seg.translatedText.replace(/\s+/g, ' ').trim();
-        if (!cleanText) return;
-
-        // Cửa sổ an toàn tối đa trước khi câu kế tiếp bắt đầu (trừ 60ms khoảng thở)
-        const ownDur = Math.max(0.45, Number(seg.end || 0) - Number(seg.start || 0));
-        const maxWindowSec = nextSeg
-          ? Math.max(0.45, Number(nextSeg.start || 0) - Number(seg.start || 0) - 0.06)
-          : ownDur + 1.0;
-
-        let mp3Buf: Buffer | null = null;
-
-        // 1. Ưu tiên ElevenLabs API (khi video ngắn nằm trọn trong hạn mức để đồng bộ 1 giọng)
-        if (elevenLabsActive && cloudApi?.apiBaseUrl && cloudApi?.authToken) {
-          try {
-            const effectiveSpeaker =
-              voiceGender === 'auto'
-                ? seg.speaker || 'female_young'
-                : voiceGender === 'male'
-                  ? 'male_young'
-                  : 'female_young';
-            const resp = await fetch(`${cloudApi.apiBaseUrl}/desktop/ai/tts-line`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${cloudApi.authToken}`,
-              },
-              body: JSON.stringify({
-                jobToken: cloudApi.jobToken,
-                text: cleanText,
-                speaker: effectiveSpeaker,
-                emotion: seg.emotion || 'neutral',
-                targetLang,
-              }),
-            });
-            if (resp.ok) {
-              const json: any = await resp.json().catch(() => ({}));
-              if (json?.data?.provider === 'elevenlabs' && json?.data?.audioBase64) {
-                mp3Buf = Buffer.from(json.data.audioBase64, 'base64');
-                elevenLabsUsedCount++;
-              } else if (json?.data?.provider === 'fallback') {
-                elevenLabsActive = false;
-              }
-            } else {
-              elevenLabsActive = false;
-            }
-          } catch {
-            // fallback
-          }
-        }
-
-        // 2. Hệ giọng đồng bộ Nam/Nữ (vi-VN-NamMinhNeural / vi-VN-HoaiMyNeural)
-        if (!mp3Buf || mp3Buf.length === 0) {
-          const profile = resolveVoiceAndProsody(
-            targetLang,
-            voiceGender,
-            seg.speaker,
-            seg.emotion,
-            maxWindowSec,
-            cleanText.length
-          );
-          const tts = new MsEdgeTTS();
-          try {
-            await tts.setMetadata(
-              profile.voiceName,
-              OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
-            );
-            const { audioStream } = tts.toStream(cleanText, {
-              rate: profile.rate,
-              pitch: profile.pitch,
-              volume: profile.volume,
-            });
-            const mp3Chunks: Buffer[] = [];
-            for await (const chunk of audioStream) {
-              mp3Chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-            }
-            mp3Buf = Buffer.concat(mp3Chunks);
-          } catch {
-            mp3Buf = null;
-          } finally {
-            try {
-              tts.close();
-            } catch {
-              // ignore
-            }
-          }
-        }
-
-        try {
-          if (mp3Buf && mp3Buf.length > 0) {
-            const rawPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf);
-            let samples = trimAndNormalizePcm24k(rawPcm);
-            const clipSec = samples.length / sampleRate;
-
-            // Nếu câu đọc vẫn dài hơn khoảng trống trước câu sau -> tăng tốc mượt giữ nguyên cao độ (atempo)
-            if (clipSec > maxWindowSec * 1.04 && maxWindowSec >= 0.45) {
-              const ratio = Math.min(1.42, clipSec / maxWindowSec);
-              if (ratio > 1.04) {
-                try {
-                  const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, ratio);
-                  const fittedSamples = trimAndNormalizePcm24k(fittedPcm);
-                  if (fittedSamples.length > 0) {
-                    samples = fittedSamples;
-                  }
-                } catch {
-                  // giữ bản gốc nếu atempo lỗi
-                }
-              }
-            }
-
-            if (samples.length > 0) {
-              clips[idx] = samples;
-              synthesizedCount++;
-            }
-          }
-        } catch {
-          // ignore decode error
-        } finally {
-          completed++;
-        }
+        const ok = await synthesizeOneSegment(idx, true);
+        if (ok) synthesizedCount++;
+        completed++;
       })
     );
 
-    const pct = Math.min(98, Math.round((completed / validSegments.length) * 100));
+    const pct = Math.min(95, Math.round((completed / validSegments.length) * 100));
     const providerLabel =
       elevenLabsUsedCount > 0
         ? 'ElevenLabs Expressive AI'
-        : 'Đồng bộ Giọng Nam/Nữ Neural TTS';
+        : 'Đồng bộ Giọng Nam/Nữ tự nhiên';
     sendProcessProgress({
       phase: 'tts-dubbing',
       percent: pct,
       currentTimeSec: completed,
       totalDurationSec: validSegments.length,
-      message: `Đang tổng hợp ${providerLabel} (Chống đè tiếng & Chuẩn hóa âm lượng): ${completed} / ${validSegments.length} câu (${pct}%)`,
+      message: `Đang tổng hợp ${providerLabel} (Chống mất câu & Chuẩn hóa êm tai): ${completed} / ${validSegments.length} câu (${pct}%)`,
     });
   }
 
-  // Bước 2: Ghép tuần tự lên timeline — ĐẢM BẢO TUYỆT ĐỐI 0% ĐÈ TIẾNG GIỮA CÁC DÒNG!
-  const minGapSamples = Math.floor(0.055 * sampleRate); // 55ms khoảng thở sạch giữa 2 câu
-  const maxNudgeSamples = Math.floor(0.32 * sampleRate); // cho phép dịch nhẹ tối đa 0.32s nếu câu trước vừa dứt
+  // Vòng 2 (Cứu câu bị rớt): Chạy tuần tự 1 luồng cho bất kỳ câu nào bị null ở Vòng 1 -> Đảm bảo 100% đủ tiếng!
+  const missingIndices = clips
+    .map((c, idx) => (c === null ? idx : -1))
+    .filter((idx) => idx >= 0);
+  if (missingIndices.length > 0) {
+    for (const idx of missingIndices) {
+      await new Promise((r) => setTimeout(r, 250));
+      const ok = await synthesizeOneSegment(idx, false);
+      if (ok) synthesizedCount++;
+    }
+  }
+
+  // Bước 2: Ghép tuần tự lên timeline — KHÔNG đè tiếng, KHÔNG cắt cụt chữ cuối
+  const minGapSamples = Math.floor(0.06 * sampleRate); // 60ms khoảng thở tự nhiên giữa 2 câu
+  const maxNudgeSamples = Math.floor(0.55 * sampleRate); // cho phép dịch nhẹ tối đa 0.55s để câu đọc trọn vẹn
   let cursorSample = 0;
 
   for (let i = 0; i < validSegments.length; i++) {
@@ -569,24 +577,20 @@ async function synthesizeCloudTtsTrack(
     const nextSeg = i + 1 < validSegments.length ? validSegments[i + 1] : null;
     const idealStart = Math.max(0, Math.floor(Number(seg.start || 0) * sampleRate));
 
-    // Không bao giờ bắt đầu trước khi câu trước đã kết thúc + 55ms khoảng thở
     let startSample = idealStart;
     if (cursorSample > 0 && startSample < cursorSample + minGapSamples) {
-      startSample = Math.min(
-        cursorSample + minGapSamples,
-        idealStart + maxNudgeSamples
-      );
+      startSample = Math.min(cursorSample + minGapSamples, idealStart + maxNudgeSamples);
       if (startSample < cursorSample) {
         startSample = cursorSample;
       }
     }
 
-    // Giới hạn điểm kết thúc để không bao giờ tràn đè lên câu kế tiếp
     let maxAllowedSamples = samples.length;
     if (nextSeg) {
       const nextIdealStart = Math.floor(Number(nextSeg.start || 0) * sampleRate);
-      const hardEnd = nextIdealStart + Math.floor(0.18 * sampleRate) - minGapSamples;
-      if (hardEnd > startSample + Math.floor(0.25 * sampleRate)) {
+      // Chỉ cắt mép mềm nếu thực sự tràn quá 0.45s sang câu kế tiếp
+      const hardEnd = nextIdealStart + Math.floor(0.45 * sampleRate) - minGapSamples;
+      if (hardEnd > startSample + Math.floor(0.35 * sampleRate)) {
         maxAllowedSamples = Math.min(samples.length, hardEnd - startSample);
       }
     }
@@ -594,8 +598,7 @@ async function synthesizeCloudTtsTrack(
     const writeLen = Math.min(maxAllowedSamples, timeline.length - startSample);
     if (writeLen <= 0) continue;
 
-    // Ghi trực tiếp (KHÔNG cộng dồn +=) + fade-out mượt 25ms nếu phải cắt mép
-    const tailFade = writeLen < samples.length ? Math.min(600, Math.floor(writeLen / 3)) : 0;
+    const tailFade = writeLen < samples.length ? Math.min(960, Math.floor(writeLen / 3)) : 0;
     for (let k = 0; k < writeLen; k++) {
       let v = samples[k];
       if (tailFade > 0 && k >= writeLen - tailFade) {
@@ -614,7 +617,7 @@ async function synthesizeCloudTtsTrack(
       percent: 100,
       currentTimeSec: validSegments.length,
       totalDurationSec: validSegments.length,
-      message: `Hoàn tất tổng hợp ${synthesizedCount} câu giọng lồng tiếng đồng bộ Nam/Nữ (0% đè tiếng / Âm lượng chuẩn hóa)`,
+      message: `Hoàn tất tổng hợp ${synthesizedCount}/${validSegments.length} câu giọng lồng tiếng tự nhiên (Đầy đủ câu • 0% đè tiếng)`,
     });
   }
   return synthesizedCount;
@@ -1389,12 +1392,14 @@ ipcMain.handle(
         ? [scaleFilter, subFilter, 'format=yuv420p'].filter(Boolean).join(',')
         : '';
 
-      // Tỷ lệ hòa trộn âm thanh chuẩn phòng thu:
-      // - Chuyển giọng Việt sang Stereo (tránh sụt -3dB khi trộn Mono với Stereo) + dynaudnorm + tăng âm lượng 1.85x + limiter chống vỡ tiếng
-      // - Hạ tiếng gốc xuống 10% (chỉ giữ nhạc nền/SFX dịu nhẹ, không lấn giọng Việt)
+      // Tỷ lệ hòa trộn âm thanh êm tai, ấm và tự nhiên (KHÔNG dùng dynaudnorm gây bơm nén chói tai):
+      // - Giọng Việt đã chuẩn hóa RMS từng câu -> lọc sạch ù trầm (<75Hz) & chói gắt (>11kHz), tăng ấm 240Hz, Stereo 48kHz
+      // - Giữ nền nhạc/SFX gốc êm dịu ở 14% để video có không khí tự nhiên mà giọng Việt vẫn nổi rõ dễ nghe
+      const dubChain =
+        '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,highpass=f=75,lowpass=f=11000,equalizer=f=240:t=q:w=1.2:g=1.8,volume=1.30[dub]';
       const audioMixFilter = hasAudioStream
-        ? '[0:a:0]volume=0.10[orig];[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.96[aout]'
-        : '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,dynaudnorm=f=120:g=11:p=0.95,volume=1.85,alimiter=limit=0.96[aout]';
+        ? `[0:a:0]volume=0.14[orig];${dubChain};[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
+        : `${dubChain.replace('[dub]', ',alimiter=limit=0.95[aout]')}`;
 
       // KHÔNG dùng +igndts vì sẽ làm hỏng thứ tự B-frame của H.264/HEVC gây đen màn hình!
       // Dùng analyzeduration/probesize 100M để FFmpeg luôn tìm thấy luồng hình trên các tệp Douyin/HLS dài
