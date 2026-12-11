@@ -1945,10 +1945,11 @@ async function ensureYtDlpBinary(): Promise<string> {
 
 async function probeDownloadedVideo(
   filePath: string
-): Promise<{ durationSec: number; hasVideo: boolean }> {
+): Promise<{ durationSec: number; hasVideo: boolean; hasAudio: boolean }> {
   const ffprobeBin = getFfprobePath();
   let durationSec = 60;
   let hasVideo = false;
+  let hasAudio = false;
   try {
     const { stdout } = await execFileAsync(ffprobeBin, [
       '-v',
@@ -1966,10 +1967,12 @@ async function probeDownloadedVideo(
     }
     const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
     hasVideo = streams.some((s: any) => s?.codec_type === 'video');
+    hasAudio = streams.some((s: any) => s?.codec_type === 'audio');
   } catch {
     hasVideo = false;
+    hasAudio = false;
   }
-  return { durationSec, hasVideo };
+  return { durationSec, hasVideo, hasAudio };
 }
 
 const CHROME_DESKTOP_UA =
@@ -2022,6 +2025,7 @@ async function normalizeVideoUrl(rawUrl: string): Promise<string> {
 
 async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
   streamUrl: string | null;
+  audioUrl: string | null;
   title: string;
   cookieHeader: string;
   netscapeCookies: string;
@@ -2043,6 +2047,9 @@ async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
 
   let bestStreamUrl: string | null = null;
   let bestStreamSize = 0;
+  let bestAudioUrl: string | null = null;
+  let bestAudioSize = 0;
+  let firstStreamSeenAt = 0;
 
   const filter = { urls: ['https://*/*', 'http://*/*'] };
   ses.webRequest.onHeadersReceived(filter, (details, callback) => {
@@ -2061,6 +2068,10 @@ async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
           if (m) totalSize = Math.max(totalSize, parseInt(m[1], 10) || 0);
         }
 
+        const isAudioCt =
+          ct.startsWith('audio/') ||
+          /[?&]mime_type=audio/i.test(url) ||
+          /\/audio[_-]/i.test(url);
         const isVideoCt = ct.startsWith('video/') || ct.includes('octet-stream');
         const isDouyinMediaHost =
           url.includes('douyinvod.com') ||
@@ -2068,11 +2079,20 @@ async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
           url.includes('aweme/v1/play') ||
           url.includes('bytevcloudapi');
 
-        if ((isVideoCt || isDouyinMediaHost) && !url.includes('.m3u8') && !url.includes('blob:')) {
-          const score = totalSize > 0 ? totalSize : isDouyinMediaHost ? 500_000 : 100_000;
-          if (!bestStreamUrl || score >= bestStreamSize) {
-            bestStreamUrl = url;
-            bestStreamSize = score;
+        if (!url.includes('.m3u8') && !url.includes('blob:')) {
+          if (isAudioCt && (isDouyinMediaHost || totalSize > 10_000)) {
+            const aScore = totalSize > 0 ? totalSize : 100_000;
+            if (!bestAudioUrl || aScore >= bestAudioSize) {
+              bestAudioUrl = url;
+              bestAudioSize = aScore;
+            }
+          } else if (isVideoCt || isDouyinMediaHost) {
+            const vScore = totalSize > 0 ? totalSize : isDouyinMediaHost ? 500_000 : 100_000;
+            if (!bestStreamUrl || vScore >= bestStreamSize) {
+              bestStreamUrl = url;
+              bestStreamSize = vScore;
+              if (!firstStreamSeenAt) firstStreamSeenAt = Date.now();
+            }
           }
         }
       }
@@ -2112,15 +2132,21 @@ async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
         }
         if (domInfo?.src && !bestStreamUrl) {
           bestStreamUrl = domInfo.src;
+          if (!firstStreamSeenAt) firstStreamSeenAt = Date.now();
         }
       } catch {
         // ignore JS eval error during navigation
       }
 
-      if (bestStreamUrl && bestStreamSize >= 100_000) {
+      // Nếu đã bắt được cả video + audio, hoặc đã đợi thêm 2.2s sau khi bắt được video -> thoát sớm
+      if (
+        bestStreamUrl &&
+        bestStreamSize >= 100_000 &&
+        (bestAudioUrl || (firstStreamSeenAt > 0 && Date.now() - firstStreamSeenAt >= 2200))
+      ) {
         break;
       }
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 700));
     }
 
     const cookies = await ses.cookies.get({});
@@ -2143,6 +2169,7 @@ async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
 
     return {
       streamUrl: bestStreamUrl,
+      audioUrl: bestAudioUrl,
       title: pageTitle ? sanitizeFileName(pageTitle) : '',
       cookieHeader,
       netscapeCookies: netscapeLines.join('\n'),
@@ -2202,7 +2229,7 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
     }
   }
 
-  // TẦNG 2A: Trình duyệt Chromium ngầm của Electron cho Douyin (tự tạo cookie sạch & bắt luồng MP4 gốc)
+  // TẦNG 2A: Trình duyệt Chromium ngầm của Electron cho Douyin (bắt cả Video + Audio DASH & ghép lossless)
   if (!downloaded && isDouyin) {
     try {
       const extracted = await extractDouyinViaHiddenElectron(targetUrl);
@@ -2227,8 +2254,56 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
         );
         if (sizeBytes > 20_480 && !contentType.includes('text/html')) {
           const check = await probeDownloadedVideo(outPath);
-          if (check.hasVideo) {
+          if (check.hasVideo && check.hasAudio) {
             downloaded = true;
+          } else if (check.hasVideo && !check.hasAudio && extracted.audioUrl) {
+            // Douyin tách riêng luồng hình & luồng tiếng (DASH) -> tải luồng tiếng và ghép không nén bằng FFmpeg
+            const videoOnlyTmp = path.join(downloadDir, `zoren_vonly_${fileTag}.mp4`);
+            const audioOnlyTmp = path.join(downloadDir, `zoren_aonly_${fileTag}.m4a`);
+            try {
+              fs.renameSync(outPath, videoOnlyTmp);
+              const audioRes = await streamUrlToFile(extracted.audioUrl, audioOnlyTmp, headers);
+              if (audioRes.sizeBytes > 4096) {
+                await execFileAsync(getFfmpegPath(), [
+                  '-y',
+                  '-i',
+                  videoOnlyTmp,
+                  '-i',
+                  audioOnlyTmp,
+                  '-map',
+                  '0:v:0',
+                  '-map',
+                  '1:a:0',
+                  '-c',
+                  'copy',
+                  '-movflags',
+                  '+faststart',
+                  outPath,
+                ]);
+                const mergedCheck = await probeDownloadedVideo(outPath);
+                if (mergedCheck.hasVideo && mergedCheck.hasAudio) {
+                  downloaded = true;
+                }
+              }
+            } finally {
+              for (const tmp of [videoOnlyTmp, audioOnlyTmp]) {
+                if (fs.existsSync(tmp)) {
+                  try {
+                    fs.unlinkSync(tmp);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            }
+          }
+          // Nếu tệp tải về chỉ có hình không có tiếng -> xóa để rơi xuống Tầng 3 (yt-dlp + cookie Electron ghép đủ hình+tiếng)
+          if (!downloaded && fs.existsSync(outPath)) {
+            try {
+              fs.unlinkSync(outPath);
+            } catch {
+              // ignore
+            }
           }
         }
       }
@@ -2364,15 +2439,17 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
     throw new Error('Không thể tải được tệp video hợp lệ từ đường link đã dán.');
   }
 
-  const { durationSec, hasVideo } = await probeDownloadedVideo(outPath);
-  if (!hasVideo) {
+  const { durationSec, hasVideo, hasAudio } = await probeDownloadedVideo(outPath);
+  if (!hasVideo || !hasAudio) {
     try {
       fs.unlinkSync(outPath);
     } catch {
       // ignore
     }
     throw new Error(
-      'Đường link không trả về tệp video có hình ảnh hợp lệ (có thể link là ảnh trượt hoặc bị giới hạn riêng tư).'
+      !hasVideo
+        ? 'Đường link không trả về tệp video có hình ảnh hợp lệ (có thể link là ảnh trượt hoặc bị giới hạn riêng tư).'
+        : 'Video tải về không có luồng âm thanh (không có tiếng để nhận diện và dịch). Vui lòng thử link khác hoặc tải video đầy đủ từ trình duyệt.'
     );
   }
 
