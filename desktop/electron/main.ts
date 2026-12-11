@@ -2047,6 +2047,18 @@ async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
   });
 
   win.webContents.setAudioMuted(true);
+  // Chặn tuyệt đối các custom protocol của Douyin (bitbrowser://, douyin://, snssdk1128://...)
+  // để Windows KHÔNG BAO GIỜ bật popup "Get an app to open this 'bitbrowser' link"
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e, navUrl) => {
+    if (!/^https?:\/\//i.test(navUrl)) e.preventDefault();
+  });
+  win.webContents.on('will-redirect', (e, navUrl) => {
+    if (!/^https?:\/\//i.test(navUrl)) e.preventDefault();
+  });
+  win.webContents.on('will-frame-navigate', (e) => {
+    if (!/^https?:\/\//i.test(e.url || '')) e.preventDefault();
+  });
   const ses = win.webContents.session;
 
   const candidateMap = new Map<string, { url: string; size: number; isAudioHint: boolean }>();
