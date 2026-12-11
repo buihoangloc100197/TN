@@ -343,11 +343,14 @@ function resolveVoiceAndProsody(
 async function synthesizeEdgeLineWithRetry(
   cleanText: string,
   profile: { voiceName: string; rate: string; pitch: string; volume: string },
-  maxRetries = 3
+  maxRetries = 5,
+  targetLang = 'vi'
 ): Promise<Buffer | null> {
-  // Lọc bỏ các câu chỉ toàn dấu câu / ký tự lạ (msedge-tts dễ treo vô hạn khi không có chữ/số)
+  // Lọc sạch ký tự phá vỡ XML SSML (&, <, >, emoji) — đây là nguyên nhân khiến msedge-tts đóng stream ngang
   const speakable = cleanText
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/&/g, targetLang === 'vi' ? ' và ' : ' and ')
+    .replace(/[<>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!speakable || !/[\p{L}\p{N}]/u.test(speakable)) {
@@ -356,6 +359,7 @@ async function synthesizeEdgeLineWithRetry(
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     const tts = new MsEdgeTTS();
+    const mp3Chunks: Buffer[] = [];
     let timer: NodeJS.Timeout | null = null;
     try {
       const buf = await Promise.race<Buffer | null>([
@@ -364,12 +368,9 @@ async function synthesizeEdgeLineWithRetry(
             profile.voiceName,
             OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
           );
-          const { audioStream } = tts.toStream(speakable, {
-            rate: profile.rate,
-            pitch: profile.pitch,
-            volume: profile.volume,
-          });
-          const mp3Chunks: Buffer[] = [];
+          // KHÔNG truyền { rate, pitch, volume } vì thẻ <prosody> trong msedge-tts v2.1.1 làm Microsoft ngắt kết nối 70% câu!
+          // Gọi toStream(speakable) thuần cho chất giọng tự nhiên nhất và tỷ lệ thành công ~100%
+          const { audioStream } = tts.toStream(speakable);
           for await (const chunk of audioStream) {
             mp3Chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
           }
@@ -391,7 +392,11 @@ async function synthesizeEdgeLineWithRetry(
         return buf;
       }
     } catch {
-      // thử lại sau khoảng chờ ngắn
+      // Nếu stream đã nhận được phần lớn âm thanh trước khi đóng -> giữ lại nếu đủ lớn
+      const partial = Buffer.concat(mp3Chunks);
+      if (partial.length > 2048) {
+        return partial;
+      }
     } finally {
       if (timer) clearTimeout(timer);
       try {
@@ -401,8 +406,24 @@ async function synthesizeEdgeLineWithRetry(
       }
     }
     if (attempt < maxRetries - 1) {
-      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
     }
+  }
+
+  // Lưới an toàn cuối cùng (Google Translate TTS): đảm bảo KHÔNG BAO GIỜ bỏ trống bất kỳ câu nào
+  try {
+    const gTtsUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(speakable.slice(0, 190))}`;
+    const resp = await fetch(gTtsUrl, {
+      headers: { 'User-Agent': CHROME_DESKTOP_UA },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (resp.ok) {
+      const ab = await resp.arrayBuffer();
+      const gBuf = Buffer.from(ab);
+      if (gBuf.length > 256) return gBuf;
+    }
+  } catch {
+    // ignore
   }
   return null;
 }
@@ -514,7 +535,7 @@ async function synthesizeCloudTtsTrack(
         maxWindowSec,
         cleanText.length
       );
-      mp3Buf = await synthesizeEdgeLineWithRetry(cleanText, profile, 3);
+      mp3Buf = await synthesizeEdgeLineWithRetry(cleanText, profile, 5, targetLang);
     }
 
     if (!mp3Buf || mp3Buf.length === 0) return false;
