@@ -32,6 +32,21 @@ contextBridge.exposeInMainWorld('zorenDesktop', {
     durationSec: number;
   }> => ipcRenderer.invoke('zoren:download-video-url', rawUrl),
 
+  onUrlDownloadProgress: (
+    callback: (payload: {
+      percent: number;
+      message: string;
+      downloadedMb?: number;
+      totalMb?: number;
+    }) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: any) =>
+      callback(payload);
+    ipcRenderer.on('zoren:url-download-progress', handler);
+    return () =>
+      ipcRenderer.removeListener('zoren:url-download-progress', handler);
+  },
+
   selectExportDir: (): Promise<string | null> =>
     ipcRenderer.invoke('zoren:select-export-dir'),
 

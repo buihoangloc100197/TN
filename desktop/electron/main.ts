@@ -1944,10 +1944,22 @@ function extractFirstHttpUrl(rawInput: string): string | null {
   }
 }
 
+function sendUrlDownloadProgress(payload: {
+  percent: number;
+  message: string;
+  downloadedMb?: number;
+  totalMb?: number;
+}): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('zoren:url-download-progress', payload);
+  }
+}
+
 async function streamUrlToFile(
   targetUrl: string,
   destPath: string,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  onProgress?: (downloadedBytes: number, totalBytes: number) => void
 ): Promise<{ sizeBytes: number; contentType: string }> {
   const resp = await fetch(targetUrl, {
     method: 'GET',
@@ -1965,7 +1977,22 @@ async function streamUrlToFile(
   }
 
   const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  const totalBytes = parseInt(resp.headers.get('content-length') || '0', 10) || 0;
   const nodeStream = Readable.fromWeb(resp.body as any);
+  let downloadedBytes = 0;
+  let lastEmitAt = 0;
+
+  if (onProgress) {
+    nodeStream.on('data', (chunk: Buffer) => {
+      downloadedBytes += chunk.length;
+      const now = Date.now();
+      if (now - lastEmitAt >= 250) {
+        lastEmitAt = now;
+        onProgress(downloadedBytes, totalBytes);
+      }
+    });
+  }
+
   await new Promise<void>((resolve, reject) => {
     const ws = fs.createWriteStream(destPath);
     nodeStream.on('error', reject);
@@ -1975,6 +2002,9 @@ async function streamUrlToFile(
   });
 
   const stat = fs.statSync(destPath);
+  if (onProgress) {
+    onProgress(stat.size, totalBytes || stat.size);
+  }
   return { sizeBytes: stat.size, contentType };
 }
 
@@ -2298,6 +2328,10 @@ async function extractDouyinViaHiddenElectron(videoUrl: string): Promise<{
 }
 
 ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
+  sendUrlDownloadProgress({
+    percent: 5,
+    message: 'Đang phân tích & chuẩn hóa đường link video...',
+  });
   const extractedUrl = extractFirstHttpUrl(rawInput);
   if (!extractedUrl) {
     throw new Error(
@@ -2306,6 +2340,10 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
   }
 
   const targetUrl = await normalizeVideoUrl(extractedUrl);
+  sendUrlDownloadProgress({
+    percent: 12,
+    message: 'Đang kết nối máy chủ nguồn để tìm luồng video & âm thanh...',
+  });
 
   const downloadDir = path.join(os.tmpdir(), 'zoren_url_downloads');
   if (!fs.existsSync(downloadDir)) {
@@ -2343,6 +2381,10 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
   // TẦNG 2A: Trình duyệt Chromium ngầm của Electron cho Douyin (thử & ghép tự động Video + Audio DASH bằng ffprobe)
   if (!downloaded && isDouyin) {
     try {
+      sendUrlDownloadProgress({
+        percent: 20,
+        message: 'Đang mở phiên trình duyệt ngầm bắt luồng video Douyin...',
+      });
       const extracted = await extractDouyinViaHiddenElectron(targetUrl);
       if (extracted.title) {
         resolvedTitle = extracted.title;
@@ -2351,6 +2393,10 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
         electronNetscapeCookies = extracted.netscapeCookies;
       }
       if (extracted.mediaCandidates.length > 0) {
+        sendUrlDownloadProgress({
+          percent: 32,
+          message: `Đã tìm thấy ${extracted.mediaCandidates.length} luồng media — đang tải dữ liệu về máy...`,
+        });
         const headers: Record<string, string> = {
           'User-Agent': CHROME_DESKTOP_UA,
           Referer: 'https://www.douyin.com/',
@@ -2369,7 +2415,25 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
             const candPath = path.join(downloadDir, `zoren_cand_${fileTag}_${ci}.mp4`);
             tempParts.push(candPath);
             try {
-              const res = await streamUrlToFile(cand.url, candPath, headers);
+              const res = await streamUrlToFile(
+                cand.url,
+                candPath,
+                headers,
+                (dlBytes, totBytes) => {
+                  const dlMb = +(dlBytes / (1024 * 1024)).toFixed(1);
+                  const totMb = totBytes > 0 ? +(totBytes / (1024 * 1024)).toFixed(1) : undefined;
+                  const ratio = totBytes > 0 ? Math.min(1, dlBytes / totBytes) : 0.5;
+                  const pct = Math.min(86, Math.round(32 + ratio * 52));
+                  sendUrlDownloadProgress({
+                    percent: pct,
+                    downloadedMb: dlMb,
+                    totalMb: totMb,
+                    message: totMb
+                      ? `Đang tải luồng #${ci + 1}: ${dlMb} / ${totMb} MB (${pct}%)`
+                      : `Đang tải luồng #${ci + 1}: ${dlMb} MB (${pct}%)`,
+                  });
+                }
+              );
               if (res.sizeBytes < 8192 || res.contentType.includes('text/html')) continue;
               const check = await probeDownloadedVideo(candPath);
 
@@ -2396,6 +2460,10 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
 
           // Nếu bắt được cặp Video DASH + Audio DASH riêng -> ghép không nén bằng FFmpeg
           if (!downloaded && videoOnlyTmp && audioOnlyTmp) {
+            sendUrlDownloadProgress({
+              percent: 90,
+              message: 'Đang ghép luồng Hình + Tiếng (FFmpeg không nén)...',
+            });
             await execFileAsync(getFfmpegPath(), [
               '-y',
               '-i',
@@ -2577,6 +2645,12 @@ ipcMain.handle('zoren:download-video-url', async (_event, rawInput: string) => {
 
   const stat = fs.statSync(outPath);
   const finalTitle = resolvedTitle || `Video_${fileTag.slice(0, 8)}`;
+  sendUrlDownloadProgress({
+    percent: 100,
+    downloadedMb: +(stat.size / (1024 * 1024)).toFixed(1),
+    totalMb: +(stat.size / (1024 * 1024)).toFixed(1),
+    message: 'Tải video hoàn tất (100%)!',
+  });
   return {
     path: outPath,
     name: `${finalTitle}.mp4`,

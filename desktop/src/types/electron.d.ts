@@ -50,6 +50,14 @@ export interface ZorenDesktopBridge {
     sizeBytes: number;
     durationSec: number;
   }>;
+  onUrlDownloadProgress: (
+    callback: (payload: {
+      percent: number;
+      message: string;
+      downloadedMb?: number;
+      totalMb?: number;
+    }) => void
+  ) => () => void;
   selectVideoFolder: () => Promise<{
     folderPath: string;
     folderName: string;

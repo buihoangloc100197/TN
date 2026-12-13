@@ -110,6 +110,29 @@ function formatDurationClock(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function estimateProcessingTimeText(
+  durationSec: number,
+  audioMode: 'dubbing' | 'subtitle_only' = 'dubbing'
+): string {
+  const sec = Math.max(15, Number(durationSec || 60));
+  // Dựa trên thực nghiệm RTF thực tế (~0.16–0.26 cho lồng tiếng, ~0.09–0.15 cho phụ đề)
+  const minSec =
+    audioMode === 'dubbing'
+      ? Math.max(25, Math.round(sec * 0.16 + 18))
+      : Math.max(15, Math.round(sec * 0.09 + 12));
+  const maxSec =
+    audioMode === 'dubbing'
+      ? Math.max(minSec + 20, Math.round(sec * 0.26 + 30))
+      : Math.max(minSec + 15, Math.round(sec * 0.15 + 22));
+
+  if (maxSec < 60) {
+    return `~${minSec} – ${maxSec} giây`;
+  }
+  const minMin = Math.max(1, Math.floor(minSec / 60));
+  const maxMin = Math.max(minMin + 1, Math.ceil(maxSec / 60));
+  return `~${minMin} – ${maxMin} phút`;
+}
+
 function nowTimeString(): string {
   const d = new Date();
   return d.toTimeString().slice(0, 8);
@@ -123,13 +146,17 @@ export const NewProjectPage: React.FC<{
     percent: number;
   }) => void;
 }> = ({ onNavigate, onJobStateChange }) => {
-  const { message, notification } = AntdApp.useApp();
+  const { message, modal, notification } = AntdApp.useApp();
   const { user, token, defaultExportDir, setDefaultExportDir, addLocalProject, refreshProfile } =
     useAuthStore();
 
   const [inputMode, setInputMode] = useState<'single' | 'url' | 'folder'>('single');
   const [videoUrlInput, setVideoUrlInput] = useState('');
   const [downloadingUrl, setDownloadingUrl] = useState(false);
+  const [urlDownloadProgress, setUrlDownloadProgress] = useState<{
+    percent: number;
+    message: string;
+  }>({ percent: 0, message: '' });
   const [urlError, setUrlError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
   const [selectedFile, setSelectedFile] = useState<SelectedVideoFile | null>(
@@ -276,12 +303,22 @@ export const NewProjectPage: React.FC<{
   const hasEnoughMinutes = remainingMinutes >= estimatedMinutes;
 
   useEffect(() => {
+    if (!window.zorenDesktop?.onUrlDownloadProgress) return;
+    return window.zorenDesktop.onUrlDownloadProgress((payload) => {
+      setUrlDownloadProgress({
+        percent: Math.min(100, Math.max(0, Number(payload.percent || 0))),
+        message: payload.message || 'Đang tải video về máy...',
+      });
+    });
+  }, []);
+
+  useEffect(() => {
     if (!onJobStateChange) return;
     if (downloadingUrl) {
       onJobStateChange({
         active: true,
-        label: 'Đang tải video từ đường link...',
-        percent: 15,
+        label: urlDownloadProgress.message || 'Đang tải video từ đường link...',
+        percent: Math.max(5, urlDownloadProgress.percent),
       });
     } else if (running) {
       onJobStateChange({
@@ -294,7 +331,15 @@ export const NewProjectPage: React.FC<{
     } else {
       onJobStateChange({ active: false, label: '', percent: 0 });
     }
-  }, [onJobStateChange, downloadingUrl, running, projectTitle, progress]);
+  }, [
+    onJobStateChange,
+    downloadingUrl,
+    urlDownloadProgress.percent,
+    urlDownloadProgress.message,
+    running,
+    projectTitle,
+    progress,
+  ]);
 
   const formattedFileSize = useMemo(() => {
     if (!selectedFile) return '';
@@ -344,6 +389,7 @@ export const NewProjectPage: React.FC<{
     }
 
     setDownloadingUrl(true);
+    setUrlDownloadProgress({ percent: 5, message: 'Đang phân tích đường link...' });
     setUrlError(null);
     try {
       const downloaded = await window.zorenDesktop.downloadVideoFromUrl(raw);
@@ -356,15 +402,29 @@ export const NewProjectPage: React.FC<{
       const sec = Math.max(1, downloaded.durationSec || 60);
       setDurationSec(sec);
       setEstimatedMinutes(Math.max(1, Math.ceil(sec / 60)));
-      message.success(
-        `Đã tải xong video (${formatDurationClock(sec)})! Đang chuyển sang bước cấu hình...`
-      );
+      const estTime = estimateProcessingTimeText(sec, audioMode);
+      notification.success({
+        message: 'Tải video từ đường link thành công!',
+        description: `Thời lượng video: ${formatDurationClock(sec)} • Dự kiến thời gian xử lý AI: ${estTime}.`,
+        duration: 6,
+      });
       setStep(1);
     } catch (err: any) {
       const rawMsg = err?.message || 'Không thể tải video từ đường link này.';
       const cleanMsg = rawMsg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '');
       setUrlError(cleanMsg);
-      message.error(cleanMsg);
+      modal.error({
+        title: 'Không thể tải video từ đường link này',
+        content: (
+          <div className="space-y-2 text-slate-300">
+            <p>{cleanMsg}</p>
+            <p className="text-xs text-slate-400">
+              Gợi ý: Hãy kiểm tra video có đang ở chế độ công khai hay không, hoặc tải tệp .MP4 về máy tính rồi chọn mục <strong>Video từ máy tính</strong>.
+            </p>
+          </div>
+        ),
+        okText: 'Đã hiểu',
+      });
     } finally {
       setDownloadingUrl(false);
     }
@@ -949,6 +1009,25 @@ export const NewProjectPage: React.FC<{
                   className="!bg-[#090d16] !border-slate-700 !text-slate-100 rounded-xl"
                 />
 
+                {downloadingUrl && (
+                  <div className="rounded-xl bg-[#090f1d] border border-cyan-500/30 p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-cyan-300 font-medium">
+                        {urlDownloadProgress.message || 'Đang tải video về máy...'}
+                      </span>
+                      <span className="text-cyan-200 font-bold">
+                        {urlDownloadProgress.percent}%
+                      </span>
+                    </div>
+                    <Progress
+                      percent={urlDownloadProgress.percent}
+                      status="active"
+                      showInfo={false}
+                      strokeColor={{ from: '#10b981', to: '#22d3ee' }}
+                    />
+                  </div>
+                )}
+
                 {urlError && (
                   <Alert
                     type="error"
@@ -971,7 +1050,9 @@ export const NewProjectPage: React.FC<{
                     onClick={handleDownloadFromUrl}
                     className="shrink-0"
                   >
-                    {downloadingUrl ? 'Đang tải video về máy...' : 'Tải & Nạp video'}
+                    {downloadingUrl
+                      ? `Đang tải (${urlDownloadProgress.percent}%)...`
+                      : 'Tải & Nạp video'}
                   </Button>
                 </div>
               </div>
@@ -1003,6 +1084,11 @@ export const NewProjectPage: React.FC<{
                   <Descriptions.Item label="Dung lượng">{formattedFileSize}</Descriptions.Item>
                   <Descriptions.Item label="Dự kiến sử dụng">
                     <Tag color="cyan">{estimatedMinutes} phút</Tag>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Dự kiến thời gian xử lý">
+                    <Tag color="blue" icon={<ClockCircleOutlined />}>
+                      {estimateProcessingTimeText(durationSec, audioMode)}
+                    </Tag>
                   </Descriptions.Item>
                 </Descriptions>
 
@@ -1242,14 +1328,25 @@ export const NewProjectPage: React.FC<{
                   </Space.Compact>
                 </div>
 
-                <div className="rounded-2xl bg-cyan-500/[0.07] border border-cyan-500/25 p-4 flex items-center justify-between">
-                  <div>
-                    <div className="text-xs text-slate-400">Ước tính sử dụng</div>
-                    <div className="text-lg font-bold text-cyan-300">{estimatedMinutes} phút</div>
+                <div className="rounded-2xl bg-cyan-500/[0.07] border border-cyan-500/25 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs text-slate-400">Ước tính sử dụng</div>
+                      <div className="text-lg font-bold text-cyan-300">{estimatedMinutes} phút</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-xs text-slate-400">Số dư hiện có</div>
+                      <div className="text-sm font-semibold text-emerald-400">{remainingMinutes} phút</div>
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-xs text-slate-400">Số dư hiện có</div>
-                    <div className="text-sm font-semibold text-emerald-400">{remainingMinutes} phút</div>
+                  <div className="border-t border-cyan-500/20 pt-2.5 flex items-center justify-between text-xs">
+                    <span className="text-slate-300 flex items-center gap-1.5">
+                      <ClockCircleOutlined className="text-cyan-400" />
+                      Dự kiến thời gian xử lý
+                    </span>
+                    <span className="font-semibold text-cyan-200">
+                      {estimateProcessingTimeText(durationSec, audioMode)}
+                    </span>
                   </div>
                 </div>
 
