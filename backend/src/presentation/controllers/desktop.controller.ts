@@ -505,21 +505,48 @@ export class DesktopController {
 
     const apiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
     const text = String(body?.text || '').trim().slice(0, 1000);
+    const targetLang = String(body?.targetLang || 'vi').trim().toLowerCase();
     if (!apiKey || !text) {
       return { success: true, data: { provider: 'fallback', audioBase64: null } };
+    }
+
+    // Các giọng mặc định của ElevenLabs (Sarah, Adam, Matilda, Bill, Lily) là giọng NGƯỜI ANH/MỸ
+    // nên khi đọc tiếng Việt sẽ nghe như giọng Tây lơ lớ + méo tiếng ở mấy giây đầu rồi mới chuyển sang giọng Việt.
+    // Do đó với tiếng Việt ('vi'), CHỈ dùng ElevenLabs khi đã cấu hình Voice ID người Việt bản xứ riêng
+    // (ELEVENLABS_VI_VOICE_FEMALE / ELEVENLABS_VI_VOICE_MALE); nếu chưa có -> chuyển thẳng sang giọng bản xứ thuần Việt 100% ngay từ giây 00:00!
+    const hasNativeViVoices = Boolean(
+      (process.env.ELEVENLABS_VI_VOICE_FEMALE || '').trim() ||
+        (process.env.ELEVENLABS_VI_VOICE_MALE || '').trim()
+    );
+    if (targetLang === 'vi' && !hasNativeViVoices) {
+      return {
+        success: true,
+        data: { provider: 'fallback', audioBase64: null, reason: 'native_vi_preferred' },
+      };
     }
 
     const speaker = String(body?.speaker || 'female_young').trim();
     const emotion = String(body?.emotion || 'neutral').trim();
 
     // 5 giọng ElevenLabs Multilingual v2 riêng biệt cho Nam/Nữ/Già/Trẻ/Trẻ em
-    const voiceMap: Record<string, string> = {
-      female_young: process.env.ELEVENLABS_VOICE_FEMALE_YOUNG || 'EXAVITQu4vr4xnSDxMaL',
-      male_young: process.env.ELEVENLABS_VOICE_MALE_YOUNG || 'pNInz6obpgDQGcFmaJgB',
-      female_elder: process.env.ELEVENLABS_VOICE_FEMALE_ELDER || 'XrExE9yKIg1WjnnlVkGX',
-      male_elder: process.env.ELEVENLABS_VOICE_MALE_ELDER || 'pqHfZKP75CvOlQylNhV4',
-      child: process.env.ELEVENLABS_VOICE_CHILD || 'pFZP5JQG7iQjIQuC4Bku',
-    };
+    const voiceMap: Record<string, string> =
+      targetLang === 'vi'
+        ? {
+            female_young: (process.env.ELEVENLABS_VI_VOICE_FEMALE || '').trim(),
+            male_young:
+              (process.env.ELEVENLABS_VI_VOICE_MALE || process.env.ELEVENLABS_VI_VOICE_FEMALE || '').trim(),
+            female_elder: (process.env.ELEVENLABS_VI_VOICE_FEMALE || '').trim(),
+            male_elder:
+              (process.env.ELEVENLABS_VI_VOICE_MALE || process.env.ELEVENLABS_VI_VOICE_FEMALE || '').trim(),
+            child: (process.env.ELEVENLABS_VI_VOICE_FEMALE || '').trim(),
+          }
+        : {
+            female_young: process.env.ELEVENLABS_VOICE_FEMALE_YOUNG || 'EXAVITQu4vr4xnSDxMaL',
+            male_young: process.env.ELEVENLABS_VOICE_MALE_YOUNG || 'pNInz6obpgDQGcFmaJgB',
+            female_elder: process.env.ELEVENLABS_VOICE_FEMALE_ELDER || 'XrExE9yKIg1WjnnlVkGX',
+            male_elder: process.env.ELEVENLABS_VOICE_MALE_ELDER || 'pqHfZKP75CvOlQylNhV4',
+            child: process.env.ELEVENLABS_VOICE_CHILD || 'pFZP5JQG7iQjIQuC4Bku',
+          };
     const voiceId = voiceMap[speaker] || voiceMap.female_young;
 
     // Tinh chỉnh sắc thái biểu cảm thực tế theo emotion từng câu thoại
