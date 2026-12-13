@@ -872,7 +872,11 @@ export class DesktopController {
           `2. Xưng hô linh hoạt và NHẤT QUÁN theo đúng quan hệ nhân vật trong mạch thoại (anh/em, cậu/tớ, tao/mày, con/bố mẹ, chú/cháu, cô/chú, sếp/em, tôi/anh, tôi/cô...). KHÔNG dùng máy móc "tôi - bạn" cho mọi tình huống; KHÔNG dùng "ngươi/ta/hắn ta" trừ khi bối cảnh chắc chắn là phim cổ trang/kiếm hiệp.\n` +
           `3. Bỏ cấu trúc câu dịch máy rườm rà (ví dụ: không viết "Bạn có biết hay không?" -> viết "Cậu có biết không?"; không viết "Ở trong phòng có một người" -> viết "Trong phòng có người"; không viết "Cái này là..." -> viết "Đây là...").\n` +
           `4. Chuyển hoàn toàn thành ngữ, khẩu ngữ, tiếng lóng nước ngoài sang cách nói tự nhiên của người Việt (ví dụ: "没事" -> "Không sao đâu", "算了" -> "Thôi bỏ đi", "天啊/卧槽" -> "Trời đất ơi!", "厉害/666" -> "Đỉnh thật!").\n` +
-          `5. Tuyệt đối KHÔNG để sót bất kỳ ký tự tiếng Trung/Nhật/Hàn, Pinyin hay dấu câu tiếng Trung (，。！？「」《》). Dùng dấu phẩy, chấm hỏi, chấm than hợp lý để giọng đọc AI ngắt nghỉ có cảm xúc.\n`
+          `5. Tuyệt đối KHÔNG để sót bất kỳ ký tự tiếng Trung/Nhật/Hàn, Pinyin hay dấu câu tiếng Trung (，。！？「」《》).\n` +
+          `6. NHẤN NHÁ ÂM TIẾT & CẢM XÚC CHO GIỌNG ĐỌC NEURAL TIẾNG VIỆT (RẤT QUAN TRỌNG):\n` +
+          `   - Sử dụng tinh tế các tiểu từ tình thái tự nhiên của người Việt (à, ư, nhỉ, nhé, cơ, đấy, chứ, thôi mà, hả, ơ, trời ơi...) đúng ngữ cảnh để giọng AI tự lên xuống tự nhiên thay vì đọc đều đều.\n` +
+          `   - Dùng dấu phẩy (,) để ngắt hơi đúng cụm từ; dùng dấu ba chấm (...) khi nhân vật ngập ngừng, buồn bã hoặc thì thầm (ví dụ: "Anh... sao anh nỡ làm vậy với em chứ?"); dùng dấu chấm than (!) hoặc (?!) khi tức giận, bất ngờ, hào hứng (ví dụ: "Hả?! Cậu mua xe thật rồi á?!", "Đứng lại! Không được đi!").\n` +
+          `   - KHÔNG viết câu quá dài không có dấu ngắt; mỗi câu phải có nhịp thở như diễn viên lồng tiếng thật đang nói chuyện.\n`
         : '';
 
     const systemPrompt =

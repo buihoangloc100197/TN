@@ -197,7 +197,7 @@ function decodeAudioBufferToPcm24k(
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const args = ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0'];
-    if (atempo && atempo > 1.02 && atempo <= 1.5) {
+    if (atempo && Math.abs(atempo - 1) > 0.025 && atempo >= 0.85 && atempo <= 1.5) {
       args.push('-filter:a', `atempo=${atempo.toFixed(3)}`);
     }
     args.push('-f', 's16le', '-ar', '24000', '-ac', '1', 'pipe:1');
@@ -213,7 +213,7 @@ function decodeAudioBufferToPcm24k(
   });
 }
 
-function trimAndNormalizePcm24k(pcmBuf: Buffer): Float32Array {
+function trimAndNormalizePcm24k(pcmBuf: Buffer, emotion?: string): Float32Array {
   const total = Math.floor(pcmBuf.length / 2);
   if (total === 0) return new Float32Array(0);
 
@@ -240,14 +240,24 @@ function trimAndNormalizePcm24k(pcmBuf: Buffer): Float32Array {
   const e = Math.min(total, endIdx + pad + 1);
   const trimmed = raw.slice(s, e);
 
-  // 2. Chuẩn hóa âm lượng êm tai & đồng đều (RMS Normalization) giữa tất cả các câu & giữa giọng Nam/Nữ
+  // 2. Chuẩn hóa âm lượng êm tai kèm sắc thái động lực nhẹ theo cảm xúc (không gây méo tiếng)
+  let targetRms = 0.155;
+  if (emotion === 'angry' || emotion === 'urgent') {
+    targetRms = 0.182; // dứt khoát, nhấn mạnh rõ hơn
+  } else if (emotion === 'happy') {
+    targetRms = 0.168; // tươi sáng, hào hứng
+  } else if (emotion === 'sad') {
+    targetRms = 0.142; // mềm mại, sâu lắng
+  } else if (emotion === 'whisper') {
+    targetRms = 0.128; // thì thầm dịu nhẹ
+  }
+
   let sumSq = 0;
   for (let i = 0; i < trimmed.length; i++) {
     sumSq += trimmed[i] * trimmed[i];
   }
   const rms = Math.sqrt(sumSq / Math.max(1, trimmed.length));
   if (rms > 0.002) {
-    const targetRms = 0.16;
     const gain = Math.min(2.4, Math.max(0.5, targetRms / rms));
     for (let i = 0; i < trimmed.length; i++) {
       trimmed[i] = Math.max(-0.9, Math.min(0.9, trimmed[i] * gain));
@@ -542,22 +552,32 @@ async function synthesizeCloudTtsTrack(
 
     try {
       const rawPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf);
-      let samples = trimAndNormalizePcm24k(rawPcm);
+      let samples = trimAndNormalizePcm24k(rawPcm, seg.emotion);
       const clipSec = samples.length / sampleRate;
 
-      // Chỉ nén nhịp cực nhẹ (tối đa 1.18x) để giọng luôn tự nhiên, ấm áp và dễ nghe
+      // Tính tiết tấu tự nhiên theo cảm xúc + khớp khung thời gian (giữ nguyên cao độ, KHÔNG đụng <prosody> XML)
+      let desiredTempo = 1.0;
+      if (seg.emotion === 'angry' || seg.emotion === 'urgent') {
+        desiredTempo = 1.06;
+      } else if (seg.emotion === 'happy') {
+        desiredTempo = 1.04;
+      } else if (seg.emotion === 'sad' || seg.emotion === 'whisper') {
+        desiredTempo = 0.95;
+      }
+
       if (clipSec > maxWindowSec * 1.12 && maxWindowSec >= 0.5) {
-        const ratio = Math.min(1.18, clipSec / (maxWindowSec * 1.05));
-        if (ratio > 1.04) {
-          try {
-            const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, ratio);
-            const fittedSamples = trimAndNormalizePcm24k(fittedPcm);
-            if (fittedSamples.length > 0) {
-              samples = fittedSamples;
-            }
-          } catch {
-            // giữ bản gốc nếu atempo lỗi
+        desiredTempo = Math.max(desiredTempo, Math.min(1.18, clipSec / (maxWindowSec * 1.05)));
+      }
+
+      if (Math.abs(desiredTempo - 1.0) > 0.03) {
+        try {
+          const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, desiredTempo);
+          const fittedSamples = trimAndNormalizePcm24k(fittedPcm, seg.emotion);
+          if (fittedSamples.length > 0) {
+            samples = fittedSamples;
           }
+        } catch {
+          // giữ bản gốc nếu atempo lỗi
         }
       }
 
