@@ -199,6 +199,13 @@ export const NewProjectPage: React.FC<{
   const lastLogEmitRef = useRef<number>(0);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const processingLockRef = useRef<boolean>(false);
+  const cancelRequestedRef = useRef<boolean>(false);
+  const activeAbortControllerRef = useRef<AbortController | null>(null);
+  const activeJobRef = useRef<{
+    jobToken: string;
+    minutesReserved: number;
+    apiRatio: number;
+  } | null>(null);
 
   const pushLog = useCallback((text: string, level: 'info' | 'success' | 'error' = 'info') => {
     setLastHeartbeatAt(Date.now());
@@ -456,6 +463,10 @@ export const NewProjectPage: React.FC<{
     }
 
     processingLockRef.current = true;
+    cancelRequestedRef.current = false;
+    const abortCtrl = new AbortController();
+    activeAbortControllerRef.current = abortCtrl;
+    activeJobRef.current = null;
     setProcessError(null);
     setSubSteps(createInitialSubSteps());
     setActivityLogs([]);
@@ -483,6 +494,11 @@ export const NewProjectPage: React.FC<{
       if (!jobToken) {
         throw new Error('Không nhận được mã phiên xử lý từ máy chủ.');
       }
+      activeJobRef.current = {
+        jobToken,
+        minutesReserved: Number(reserveRes.data?.data?.minutesReserved || estimatedMinutes),
+        apiRatio: 0, // Chưa gọi AI API -> hủy ở bước tách âm thanh cục bộ = trừ 0 phút!
+      };
       updateSubStep('1.1', {
         status: 'done',
         detail: `Đã tạm giữ ${estimatedMinutes} phút (chỉ trừ khi xuất xong)`,
@@ -539,6 +555,7 @@ export const NewProjectPage: React.FC<{
 
       let asrData: any;
       try {
+        if (cancelRequestedRef.current) throw new Error('USER_CANCELLED');
         const asrRes = await apiClient.post(
           '/desktop/ai/transcribe',
           {
@@ -547,11 +564,15 @@ export const NewProjectPage: React.FC<{
             fileName: selectedFile.name,
             sourceLang,
           },
-          { timeout: 300000 }
+          { timeout: 300000, signal: abortCtrl.signal }
         );
         asrData = asrRes.data?.data;
         if (!asrRes.data?.success || !asrData) {
           throw new Error(asrRes.data?.message || 'Nhận diện lời thoại AI chưa thành công.');
+        }
+        // Đã hoàn tất Whisper ASR API (~25% khối lượng API)
+        if (activeJobRef.current) {
+          activeJobRef.current.apiRatio = 0.25;
         }
       } finally {
         window.clearTimeout(aiProgressHint);
@@ -594,10 +615,12 @@ export const NewProjectPage: React.FC<{
       pushLog(`Bắt đầu dịch tăng tốc song song ${totalChunks} cụm (${rawSegments.length} câu thoại)...`);
 
       const translateOneChunk = async (c: number) => {
+        if (cancelRequestedRef.current) throw new Error('USER_CANCELLED');
         const chunk = rawSegments.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
         let chunkRes: any = null;
         let lastErr: any = null;
         for (let attempt = 1; attempt <= 3; attempt++) {
+          if (cancelRequestedRef.current) throw new Error('USER_CANCELLED');
           try {
             chunkRes = await apiClient.post(
               '/desktop/ai/translate-batch',
@@ -607,7 +630,7 @@ export const NewProjectPage: React.FC<{
                 targetLang,
                 segments: chunk,
               },
-              { timeout: 120000 }
+              { timeout: 120000, signal: abortCtrl.signal }
             );
             if (chunkRes.data?.success && chunkRes.data?.data) {
               lastErr = null;
@@ -615,6 +638,9 @@ export const NewProjectPage: React.FC<{
             }
             lastErr = new Error(chunkRes.data?.message || 'Dịch cụm câu thoại chưa thành công.');
           } catch (err: any) {
+            if (cancelRequestedRef.current || err?.code === 'ERR_CANCELED') {
+              throw new Error('USER_CANCELLED');
+            }
             lastErr = err;
             if (attempt < 3) {
               pushLog(`Cụm ${c + 1}/${totalChunks} gặp độ trễ mạng, tự động thử lại lần ${attempt + 1}...`);
@@ -636,6 +662,13 @@ export const NewProjectPage: React.FC<{
         }
         completedChunks += 1;
         completedLines += chunk.length;
+        // Cập nhật chính xác tỷ lệ AI API đã tiêu thụ (25% Whisper + tối đa 65% LLM dịch)
+        if (activeJobRef.current) {
+          activeJobRef.current.apiRatio = Math.min(
+            0.9,
+            0.25 + 0.65 * (completedChunks / Math.max(1, totalChunks))
+          );
+        }
 
         const translatePct = Math.min(100, Math.round((completedChunks / totalChunks) * 100));
         const elapsedTransSec = Math.max(1, (Date.now() - translateStartMs) / 1000);
@@ -789,6 +822,8 @@ export const NewProjectPage: React.FC<{
         status: 'running',
         detail: `Đang quyết toán ${aiData.actualMinutes || estimatedMinutes} phút...`,
       });
+      if (cancelRequestedRef.current) throw new Error('USER_CANCELLED');
+      activeJobRef.current = null;
       await apiClient.post('/desktop/jobs/commit', {
         jobToken,
         actualMinutes: aiData.actualMinutes || estimatedMinutes,
@@ -833,6 +868,10 @@ export const NewProjectPage: React.FC<{
       message.success('Xuất video hoàn tất! Thành phẩm đã lưu vào máy tính của bạn.');
     } catch (err: any) {
       setRunning(false);
+      // Nếu người dùng chủ động bấm "Hủy xử lý" -> handleCancelProcessing đã hoàn phút & đưa về trang Tạo dự án mới
+      if (cancelRequestedRef.current || err?.message === 'USER_CANCELLED' || err?.code === 'ERR_CANCELED') {
+        return;
+      }
       const errMsg =
         err?.response?.data?.message ||
         err?.message ||
@@ -855,14 +894,74 @@ export const NewProjectPage: React.FC<{
       });
     } finally {
       processingLockRef.current = false;
+      activeAbortControllerRef.current = null;
     }
   };
 
   const handleCancelProcessing = async () => {
-    if (window.zorenDesktop?.cancelProcessing) {
-      await window.zorenDesktop.cancelProcessing();
+    if (cancelRequestedRef.current) return;
+    cancelRequestedRef.current = true;
+
+    // 1. Dừng tức thì mọi request AI API đang chạy & tiến trình FFmpeg/TTS cục bộ
+    try {
+      activeAbortControllerRef.current?.abort();
+    } catch {
+      // ignore
     }
-    pushLog('Đang yêu cầu hủy tiến trình xử lý video...', 'error');
+    if (window.zorenDesktop?.cancelProcessing) {
+      await window.zorenDesktop.cancelProcessing().catch(() => {});
+    }
+
+    // 2. Quyết toán theo tỷ lệ API đã gọi (chỉ thu phần API đã xài, trả lại toàn bộ phần chưa dùng)
+    const jobSnapshot = activeJobRef.current;
+    activeJobRef.current = null;
+    let deducted = 0;
+    let refunded = jobSnapshot?.minutesReserved ?? estimatedMinutes;
+
+    if (jobSnapshot?.jobToken) {
+      try {
+        const settleRes = await apiClient.post('/desktop/jobs/cancel-settle', {
+          jobToken: jobSnapshot.jobToken,
+          apiRatio: jobSnapshot.apiRatio,
+        });
+        const settleData = settleRes.data?.data;
+        if (settleData) {
+          deducted = Number(settleData.minutesDeducted ?? 0);
+          refunded = Number(settleData.minutesRefunded ?? refunded);
+        }
+      } catch {
+        // Nếu lỗi mạng khi cancel-settle -> không trừ phút
+      }
+      await refreshProfile().catch(() => {});
+    }
+
+    // 3. Reset sạch hoàn toàn về mục "Tạo dự án mới" (xem như chưa từng xử lý)
+    setRunning(false);
+    processingLockRef.current = false;
+    setStep(0);
+    setSelectedFile(null);
+    setVideoUrlInput('');
+    setProjectTitle('');
+    setProcessError(null);
+    setProgress(0);
+    setStageIndex(0);
+    setSubSteps(createInitialSubSteps());
+    setActivityLogs([]);
+    setLiveTelemetry(null);
+    setLiveTranslatedPreview([]);
+    setEtaSec(null);
+    setOutputFilePath('');
+    setTranslatedSample('');
+
+    notification.info({
+      message: 'Đã hủy xử lý & quay về Tạo dự án mới',
+      description:
+        deducted > 0
+          ? `Hệ thống chỉ thu ${deducted} phút tương ứng phần AI API đã chạy và hoàn trả ${refunded} phút chưa sử dụng vào tài khoản của bạn.`
+          : `Chưa phát sinh chi phí AI API — bảo toàn và hoàn trả 100% (${refunded} phút) cho tài khoản của bạn.`,
+      placement: 'topRight',
+      duration: 7,
+    });
   };
 
   const handleOpenExportFolder = async () => {

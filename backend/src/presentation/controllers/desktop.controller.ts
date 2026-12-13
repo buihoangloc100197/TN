@@ -717,6 +717,73 @@ export class DesktopController {
     };
   }
 
+  /**
+   * Quyết toán theo tỷ lệ API đã sử dụng khi người dùng bấm "Hủy xử lý" giữa chừng:
+   * - Nếu chưa gọi AI API (apiRatio = 0) -> trừ 0 phút (trả lại 100% phút tạm giữ)
+   * - Nếu đã gọi AI API (0 < apiRatio < 1) -> chỉ thu đúng phần phút tương ứng lượng API đã chạy,
+   *   bảo toàn/trả lại toàn bộ phần phút chưa dùng, và KHÔNG tạo bản ghi dự án (xem như chưa từng xử lý).
+   */
+  @Post('desktop/jobs/cancel-settle')
+  @UseGuards(SingleSessionGuard)
+  @HttpCode(HttpStatus.OK)
+  async cancelSettleDesktopJob(@Body() body: any, @Req() req: any) {
+    const userId = req.user.ma_nguoi_dung;
+    const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
+
+    const rawRatio = Number(body?.apiRatio ?? 0);
+    const safeRatio = Number.isFinite(rawRatio) ? Math.min(0.95, Math.max(0, rawRatio)) : 0;
+    const minutesToDeduct =
+      safeRatio <= 0
+        ? 0
+        : Math.min(job.minutesReserved, Math.max(1, Math.round(job.minutesReserved * safeRatio)));
+    const minutesRefunded = Math.max(0, job.minutesReserved - minutesToDeduct);
+
+    // Khóa nguyên tử theo job_id để job đã hủy không bao giờ bị trừ đúp hoặc commit lại sau đó
+    await this.ensureCommitLockTable();
+    const lockRows = await this.spExecutor.executeSp(
+      `BEGIN TRY
+         INSERT INTO dbo.desktop_job_da_quyet_toan (job_id, ma_nguoi_dung, so_phut_da_tru)
+         VALUES (@0, @1, @2);
+         SELECT 1 AS acquired;
+       END TRY
+       BEGIN CATCH
+         IF ERROR_NUMBER() IN (2627, 2601)
+           SELECT 0 AS acquired;
+         ELSE
+           THROW;
+       END CATCH`,
+      [job.jobId, String(userId), minutesToDeduct]
+    );
+
+    const acquired = Number(lockRows?.[0]?.acquired ?? 0) === 1;
+    if (acquired && minutesToDeduct > 0) {
+      await this.spExecutor.executeSp(
+        `UPDATE dbo.han_muc_nguoi_dung
+         SET so_phut_con_lai = CASE WHEN so_phut_con_lai >= @0 THEN so_phut_con_lai - @0 ELSE 0 END,
+             so_phut_da_su_dung = so_phut_da_su_dung + @0,
+             ngay_cap_nhat = GETDATE()
+         WHERE ma_nguoi_dung = @1`,
+        [minutesToDeduct, userId]
+      );
+    }
+
+    const profileRows = await this.spExecutor.executeSp(
+      `EXEC dbo.sp_lay_thong_tin_ho_so_nguoi_dung @ma_nguoi_dung = @0`,
+      [userId]
+    );
+
+    return {
+      success: true,
+      data: {
+        cancelled: true,
+        minutesReserved: job.minutesReserved,
+        minutesDeducted: acquired ? minutesToDeduct : 0,
+        minutesRefunded: acquired ? minutesRefunded : job.minutesReserved,
+        remainingMinutes: Number(profileRows?.[0]?.so_phut_con_lai ?? 0),
+      },
+    };
+  }
+
   // ============================================================================
   // HELPER: GROQ WHISPER ASR + ROTATING FREE LLM TRANSLATION
   // ============================================================================

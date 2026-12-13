@@ -73,6 +73,7 @@ function sanitizeFileName(raw: string): string {
 const APP_PROTOCOL = 'zoren';
 let mainWindow: BrowserWindow | null = null;
 let activeFfmpegProcess: ChildProcess | null = null;
+let processingCancelled = false;
 let localMediaPort = 0;
 const localMediaToken = crypto.randomBytes(16).toString('hex');
 
@@ -593,6 +594,9 @@ async function synthesizeCloudTtsTrack(
 
   // Vòng 1: Chạy 3 luồng ổn định (có retry 3 lần/câu)
   for (let i = 0; i < validSegments.length; i += CONCURRENCY) {
+    if (processingCancelled) {
+      throw new Error('Người dùng đã hủy tiến trình xử lý video.');
+    }
     const batchIndices = Array.from(
       { length: Math.min(CONCURRENCY, validSegments.length - i) },
       (_, k) => i + k
@@ -626,6 +630,9 @@ async function synthesizeCloudTtsTrack(
   if (missingIndices.length > 0) {
     let rescued = 0;
     for (let mi = 0; mi < missingIndices.length; mi++) {
+      if (processingCancelled) {
+        throw new Error('Người dùng đã hủy tiến trình xử lý video.');
+      }
       const idx = missingIndices[mi];
       sendProcessProgress({
         phase: 'tts-dubbing',
@@ -1292,6 +1299,7 @@ ipcMain.handle('zoren:probe-video', async (_event, videoPath: string) => {
 });
 
 ipcMain.handle('zoren:cancel-processing', () => {
+  processingCancelled = true;
   if (activeFfmpegProcess && !activeFfmpegProcess.killed) {
     try {
       activeFfmpegProcess.kill('SIGTERM');
@@ -1301,12 +1309,13 @@ ipcMain.handle('zoren:cancel-processing', () => {
     activeFfmpegProcess = null;
     return true;
   }
-  return false;
+  return true;
 });
 
 ipcMain.handle(
   'zoren:extract-audio',
   async (_event, videoPath: string, durationSec?: number) => {
+    processingCancelled = false;
     const ffmpegBin = getFfmpegPath();
     const tempAudioPath = path.join(
       os.tmpdir(),
@@ -1372,6 +1381,7 @@ ipcMain.handle(
     }
   ) => {
     const ffmpegBin = getFfmpegPath();
+    processingCancelled = false;
     const outDir = args.exportDir || getDefaultExportDir();
     if (!fs.existsSync(outDir)) {
       fs.mkdirSync(outDir, { recursive: true });
