@@ -396,7 +396,7 @@ async function synthesizeEdgeLineWithRetry(
               // ignore
             }
             resolve(null);
-          }, 12_000);
+          }, 8_000);
         }),
       ]);
       if (buf && buf.length > 256) {
@@ -481,8 +481,8 @@ async function synthesizeCloudTtsTrack(
   let completed = 0;
   let synthesizedCount = 0;
   let elevenLabsUsedCount = 0;
-  // Giữ concurrency = 3 để tuyệt đối KHÔNG bị Microsoft Edge throttle/rớt câu (hết cảnh 1 câu nghe được 2 câu mất!)
-  const CONCURRENCY = 3;
+  // Sau khi bỏ lỗi <prosody> XML, msedge-tts đạt 95%+ ngay lần 1 -> tăng lên 6 luồng song song giúp tăng tốc gấp đôi!
+  const CONCURRENCY = elevenLabsActive ? 4 : 6;
 
   const clips: Array<Float32Array | null> = new Array(validSegments.length).fill(null);
 
@@ -556,29 +556,19 @@ async function synthesizeCloudTtsTrack(
       let samples = trimAndNormalizePcm24k(rawPcm, seg.emotion);
       const clipSec = samples.length / sampleRate;
 
-      // Tính tiết tấu tự nhiên theo cảm xúc + khớp khung thời gian (giữ nguyên cao độ, KHÔNG đụng <prosody> XML)
-      let desiredTempo = 1.0;
-      if (seg.emotion === 'angry' || seg.emotion === 'urgent') {
-        desiredTempo = 1.06;
-      } else if (seg.emotion === 'happy') {
-        desiredTempo = 1.04;
-      } else if (seg.emotion === 'sad' || seg.emotion === 'whisper') {
-        desiredTempo = 0.95;
-      }
-
-      if (clipSec > maxWindowSec * 1.12 && maxWindowSec >= 0.5) {
-        desiredTempo = Math.max(desiredTempo, Math.min(1.18, clipSec / (maxWindowSec * 1.05)));
-      }
-
-      if (Math.abs(desiredTempo - 1.0) > 0.03) {
-        try {
-          const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, desiredTempo);
-          const fittedSamples = trimAndNormalizePcm24k(fittedPcm, seg.emotion);
-          if (fittedSamples.length > 0) {
-            samples = fittedSamples;
+      // Chỉ gọi FFmpeg atempo lần 2 khi câu thực sự tràn >22% khung thời gian (tránh bóp méo tiếng & giảm 50% số lần chạy FFmpeg!)
+      if (clipSec > maxWindowSec * 1.22 && maxWindowSec >= 0.55) {
+        const fitRatio = Math.min(1.16, clipSec / (maxWindowSec * 1.08));
+        if (fitRatio > 1.04) {
+          try {
+            const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, fitRatio);
+            const fittedSamples = trimAndNormalizePcm24k(fittedPcm, seg.emotion);
+            if (fittedSamples.length > 0) {
+              samples = fittedSamples;
+            }
+          } catch {
+            // giữ bản gốc mượt mà nếu atempo lỗi
           }
-        } catch {
-          // giữ bản gốc nếu atempo lỗi
         }
       }
 

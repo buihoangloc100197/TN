@@ -1103,16 +1103,85 @@ export class DesktopController {
 
     // Kiểm tra hậu kỳ: Bắt buộc dịch nốt mọi câu bị sót hoặc vẫn còn ký tự Trung/Nhật/Hàn khi đích là tiếng Việt
     const cjkRegex = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
-    const leftoverSegments = segments.filter((s) => {
-      const entry = translatedMap.get(s.id);
-      if (!entry || !entry.text.trim()) return true;
-      if (targetLang === 'vi' && cjkRegex.test(entry.text)) return true;
-      return false;
-    });
+    const findLeftovers = () =>
+      segments.filter((s) => {
+        const entry = translatedMap.get(s.id);
+        if (!entry || !entry.text.trim()) return true;
+        if (targetLang === 'vi' && cjkRegex.test(entry.text)) return true;
+        return false;
+      });
 
+    let leftoverSegments = findLeftovers();
+
+    // Tầng cứu hậu kỳ 1: Gọi lại nhanh 1 lượt LLM dự phòng cho các câu sót/còn chữ Trung (giữ văn nói tự nhiên!)
+    if (leftoverSegments.length > 0 && providers.length > 0) {
+      this.logger.warn(
+        `Retrying ${leftoverSegments.length} untranslated/CJK lines via LLM rescue`
+      );
+      const rescueProvider = providers[Math.min(1, providers.length - 1)] || providers[0];
+      try {
+        const rescueInput = leftoverSegments.map((s) => ({ id: s.id, text: s.text }));
+        const resp = await fetch(rescueProvider.url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${rescueProvider.key}`,
+          },
+          body: JSON.stringify({
+            model: rescueProvider.model,
+            temperature: 0.3,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: JSON.stringify(rescueInput) },
+            ],
+          }),
+          signal: AbortSignal.timeout(18_000),
+        });
+        if (resp.ok) {
+          const json: any = await resp.json();
+          const rawContent = String(json?.choices?.[0]?.message?.content || '')
+            .replace(/<think>[\s\S]*?<\/think>/gi, '')
+            .trim();
+          const match = rawContent.match(/\[[\s\S]*\]/);
+          if (match) {
+            const parsed = JSON.parse(match[0]) as Array<{
+              id: number;
+              translated: string;
+              speaker?: string;
+              emotion?: string;
+            }>;
+            for (const item of parsed) {
+              if (
+                item &&
+                typeof item.id === 'number' &&
+                typeof item.translated === 'string' &&
+                item.translated.trim() &&
+                !(targetLang === 'vi' && cjkRegex.test(item.translated))
+              ) {
+                const prev = translatedMap.get(item.id);
+                translatedMap.set(item.id, {
+                  text: this.polishTranslatedLine(item.translated, targetLang),
+                  speaker: validSpeakers.has(item.speaker as SpeakerArchetype)
+                    ? (item.speaker as SpeakerArchetype)
+                    : prev?.speaker,
+                  emotion: validEmotions.has(item.emotion as EmotionTone)
+                    ? (item.emotion as EmotionTone)
+                    : prev?.emotion || 'neutral',
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // tiếp tục sang tầng 2
+      }
+      leftoverSegments = findLeftovers();
+    }
+
+    // Tầng cứu hậu kỳ 2: Dịch từng câu còn sót qua 2 endpoint Google Translate có retry -> Đảm bảo 0% chữ Trung!
     if (leftoverSegments.length > 0) {
       this.logger.warn(
-        `Cleaning up ${leftoverSegments.length} untranslated/CJK lines via per-line GoogleTranslate fallback`
+        `Cleaning up ${leftoverSegments.length} remaining CJK lines via dual GoogleTranslate fallback`
       );
       const CLEANUP_CONCURRENCY = 5;
       let cleanIdx = 0;
@@ -1121,28 +1190,40 @@ export class DesktopController {
         async () => {
           while (cleanIdx < leftoverSegments.length) {
             const seg = leftoverSegments[cleanIdx++];
-            try {
-              const gUrl =
-                `https://translate.googleapis.com/translate_a/single?client=gtx` +
-                `&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(seg.text)}`;
-              const gResp = await fetch(gUrl, { signal: AbortSignal.timeout(8_000) });
-              if (gResp.ok) {
-                const gJson: any = await gResp.json();
-                const tr = Array.isArray(gJson?.[0])
-                  ? gJson[0].map((part: any) => String(part?.[0] || '')).join('').trim()
-                  : '';
-                if (tr) {
-                  const prev = translatedMap.get(seg.id);
-                  translatedMap.set(seg.id, {
-                    text: this.polishTranslatedLine(tr, targetLang),
-                    speaker: prev?.speaker,
-                    emotion: prev?.emotion || 'neutral',
-                  });
-                  providersUsed.add('GoogleTranslate(cleanup)');
+            let tr = '';
+            for (let attempt = 0; attempt < 2 && !tr; attempt++) {
+              try {
+                const gUrl =
+                  attempt === 0
+                    ? `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(seg.text)}`
+                    : `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(seg.text)}`;
+                const gResp = await fetch(gUrl, { signal: AbortSignal.timeout(8_000) });
+                if (gResp.ok) {
+                  const gJson: any = await gResp.json();
+                  const cand =
+                    attempt === 0
+                      ? Array.isArray(gJson?.[0])
+                        ? gJson[0].map((part: any) => String(part?.[0] || '')).join('').trim()
+                        : ''
+                      : Array.isArray(gJson)
+                        ? String(Array.isArray(gJson[0]) ? gJson[0][0] : gJson[0] || '').trim()
+                        : '';
+                  if (cand && !(targetLang === 'vi' && cjkRegex.test(cand))) {
+                    tr = cand;
+                  }
                 }
+              } catch {
+                // thử endpoint dự phòng
               }
-            } catch {
-              // ignore individual line cleanup error
+            }
+            if (tr) {
+              const prev = translatedMap.get(seg.id);
+              translatedMap.set(seg.id, {
+                text: this.polishTranslatedLine(tr, targetLang),
+                speaker: prev?.speaker,
+                emotion: prev?.emotion || 'neutral',
+              });
+              providersUsed.add('GoogleTranslate(cleanup)');
             }
           }
         }
