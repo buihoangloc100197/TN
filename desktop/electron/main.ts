@@ -439,12 +439,126 @@ async function synthesizeEdgeLineWithRetry(
   return null;
 }
 
+/**
+ * Giải mã 1 lần duy nhất toàn bộ luồng âm thanh gốc của video ra PCM 16kHz Mono Int16
+ * để cắt nhanh đoạn giọng mẫu (reference_audio 2.5–6.5s) cho từng nhân vật (Kiểu A — Zero-Shot Cross-Lingual Cloning)
+ * mà không cần gọi FFmpeg lặp lại hàng trăm lần.
+ */
+function extractOriginalVideoPcm16k(ffmpegBin: string, videoPath: string): Promise<Int16Array | null> {
+  return new Promise((resolve) => {
+    if (!videoPath || !fs.existsSync(videoPath)) {
+      resolve(null);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    const child = spawn(
+      ffmpegBin,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        videoPath,
+        '-vn',
+        '-ac',
+        '1',
+        '-ar',
+        '16000',
+        '-f',
+        's16le',
+        'pipe:1',
+      ],
+      { windowsHide: true }
+    );
+    let totalBytes = 0;
+    const MAX_BYTES = 16000 * 2 * 3600 * 2; // giới hạn tối đa 2 giờ âm thanh (~230 MB RAM)
+    child.stdout.on('data', (d: Buffer) => {
+      if (totalBytes < MAX_BYTES) {
+        chunks.push(d);
+        totalBytes += d.length;
+      }
+    });
+    child.on('error', () => resolve(null));
+    child.on('close', (code) => {
+      if (code !== 0 || totalBytes < 16000) {
+        resolve(null);
+        return;
+      }
+      const raw = Buffer.concat(chunks);
+      const sampleCount = Math.floor(raw.length / 2);
+      const pcm = new Int16Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) {
+        pcm[i] = raw.readInt16LE(i * 2);
+      }
+      resolve(pcm);
+    });
+  });
+}
+
+/**
+ * Cắt nhanh đoạn WAV 16kHz Mono (2.5s – 6.5s) của đúng nhân vật đang nói tại [startSec..endSec]
+ * để gửi làm reference_audio cho Fish Audio S3 Pro (Kiểu A).
+ */
+function sliceReferenceWavBase64(
+  pcm16k: Int16Array | null,
+  startSec: number,
+  endSec: number
+): string | null {
+  if (!pcm16k || pcm16k.length < 16000) return null;
+  const sr = 16000;
+  let s0 = Math.max(0, Math.floor(Math.max(0, startSec - 0.15) * sr));
+  let s1 = Math.min(pcm16k.length, Math.ceil(Math.max(startSec + 0.5, endSec + 0.15) * sr));
+
+  // Nếu câu ngắn < 2.5s, mở rộng nhẹ sang hai bên để AI có đủ âm sắc giọng nhân vật
+  const minSamples = Math.floor(2.5 * sr);
+  const maxSamples = Math.floor(6.5 * sr);
+  if (s1 - s0 < minSamples) {
+    const pad = Math.floor((minSamples - (s1 - s0)) / 2);
+    s0 = Math.max(0, s0 - pad);
+    s1 = Math.min(pcm16k.length, s0 + minSamples);
+  }
+  if (s1 - s0 > maxSamples) {
+    s1 = s0 + maxSamples;
+  }
+  const len = s1 - s0;
+  if (len < Math.floor(1.0 * sr)) return null;
+
+  // Kiểm tra RMS để tránh gửi đoạn im lặng làm giọng mẫu
+  let sumSq = 0;
+  for (let i = s0; i < s1; i++) {
+    const v = pcm16k[i] / 32768;
+    sumSq += v * v;
+  }
+  const rms = Math.sqrt(sumSq / len);
+  if (rms < 0.012) return null;
+
+  const dataBytes = len * 2;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + dataBytes, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); // PCM
+  wav.writeUInt16LE(1, 22); // Mono
+  wav.writeUInt32LE(sr, 24);
+  wav.writeUInt32LE(sr * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < len; i++) {
+    wav.writeInt16LE(pcm16k[s0 + i], 44 + i * 2);
+  }
+  return wav.toString('base64');
+}
+
 async function synthesizeCloudTtsTrack(
   ffmpegBin: string,
   segments: Array<{
     id: number;
     start: number;
     end: number;
+    originalText?: string;
     translatedText: string;
     speaker?: string;
     emotion?: string;
@@ -453,7 +567,8 @@ async function synthesizeCloudTtsTrack(
   voiceGender: 'auto' | 'female' | 'male',
   totalDurationSec: number,
   outWavPath: string,
-  cloudApi?: { apiBaseUrl?: string; authToken?: string; jobToken?: string }
+  cloudApi?: { apiBaseUrl?: string; authToken?: string; jobToken?: string },
+  sourceVideoPath?: string
 ): Promise<number> {
   // Sắp xếp nghiêm ngặt theo mốc thời gian tăng dần để chống đè tiếng giữa các dòng
   const validSegments = (segments || [])
@@ -469,24 +584,27 @@ async function synthesizeCloudTtsTrack(
   );
   const timeline = new Float32Array(Math.ceil(maxEnd * sampleRate));
 
-  // Nếu video dài (> 5.500 ký tự) dùng 1 hệ giọng đồng nhất từ đầu đến cuối để tránh đổi giọng giữa chừng
-  const totalChars = validSegments.reduce(
-    (acc, s) => acc + s.translatedText.trim().length,
-    0
+  // Luôn ưu tiên Cloud TTS (Fish Audio S3 Pro Kiểu A — nhân bản giọng & cảm xúc nhân vật gốc) cho mọi độ dài video!
+  let cloudTtsActive = Boolean(
+    cloudApi?.apiBaseUrl && cloudApi?.authToken && cloudApi?.jobToken
   );
-  let elevenLabsActive =
-    totalChars <= 5500 &&
-    Boolean(cloudApi?.apiBaseUrl && cloudApi?.authToken && cloudApi?.jobToken);
+
+  // Giải mã âm thanh gốc 1 lần để cắt nhanh reference_audio cho từng nhân vật (Kiểu A)
+  const sourcePcm16k =
+    cloudTtsActive && sourceVideoPath
+      ? await extractOriginalVideoPcm16k(ffmpegBin, sourceVideoPath)
+      : null;
 
   let completed = 0;
   let synthesizedCount = 0;
+  let fishAudioUsedCount = 0;
+  let fishClonedCount = 0;
   let elevenLabsUsedCount = 0;
-  // Sau khi bỏ lỗi <prosody> XML, msedge-tts đạt 95%+ ngay lần 1 -> tăng lên 6 luồng song song giúp tăng tốc gấp đôi!
-  const CONCURRENCY = elevenLabsActive ? 4 : 6;
+  const CONCURRENCY = cloudTtsActive ? 4 : 6;
 
   const clips: Array<Float32Array | null> = new Array(validSegments.length).fill(null);
 
-  const synthesizeOneSegment = async (idx: number, allowElevenLabs: boolean): Promise<boolean> => {
+  const synthesizeOneSegment = async (idx: number, allowCloudTts: boolean): Promise<boolean> => {
     const seg = validSegments[idx];
     const nextSeg = idx + 1 < validSegments.length ? validSegments[idx + 1] : null;
     const cleanText = seg.translatedText.replace(/\s+/g, ' ').trim();
@@ -499,45 +617,69 @@ async function synthesizeCloudTtsTrack(
 
     let mp3Buf: Buffer | null = null;
 
-    if (allowElevenLabs && elevenLabsActive && cloudApi?.apiBaseUrl && cloudApi?.authToken) {
-      try {
-        const effectiveSpeaker =
-          voiceGender === 'auto'
-            ? seg.speaker || 'female_young'
-            : voiceGender === 'male'
-              ? 'male_young'
-              : 'female_young';
-        const resp = await fetch(`${cloudApi.apiBaseUrl}/desktop/ai/tts-line`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cloudApi.authToken}`,
-          },
-          body: JSON.stringify({
-            jobToken: cloudApi.jobToken,
-            text: cleanText,
-            speaker: effectiveSpeaker,
-            emotion: seg.emotion || 'neutral',
-            targetLang,
-          }),
-        });
-        if (resp.ok) {
-          const json: any = await resp.json().catch(() => ({}));
-          if (json?.data?.provider === 'elevenlabs' && json?.data?.audioBase64) {
-            mp3Buf = Buffer.from(json.data.audioBase64, 'base64');
-            elevenLabsUsedCount++;
-          } else if (json?.data?.provider === 'fallback') {
-            elevenLabsActive = false;
+    if (allowCloudTts && cloudTtsActive && cloudApi?.apiBaseUrl && cloudApi?.authToken) {
+      const effectiveSpeaker =
+        voiceGender === 'auto'
+          ? seg.speaker || 'female_young'
+          : voiceGender === 'male'
+            ? 'male_young'
+            : 'female_young';
+      const refAudioBase64 = sliceReferenceWavBase64(
+        sourcePcm16k,
+        Number(seg.start || 0),
+        Number(seg.end || 0)
+      );
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (processingCancelled) return false;
+        try {
+          const resp = await fetch(`${cloudApi.apiBaseUrl}/desktop/ai/tts-line`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${cloudApi.authToken}`,
+            },
+            body: JSON.stringify({
+              jobToken: cloudApi.jobToken,
+              text: cleanText,
+              originalText: seg.originalText || '',
+              speaker: effectiveSpeaker,
+              emotion: seg.emotion || 'neutral',
+              targetLang,
+              referenceAudioBase64: refAudioBase64 || undefined,
+            }),
+            signal: AbortSignal.timeout(26_000),
+          });
+          if (resp.ok) {
+            const json: any = await resp.json().catch(() => ({}));
+            const prov = json?.data?.provider;
+            if ((prov === 'fish_audio' || prov === 'elevenlabs') && json?.data?.audioBase64) {
+              mp3Buf = Buffer.from(json.data.audioBase64, 'base64');
+              if (prov === 'fish_audio') {
+                fishAudioUsedCount++;
+                if (json?.data?.cloned) fishClonedCount++;
+              } else {
+                elevenLabsUsedCount++;
+              }
+              break;
+            } else if (prov === 'fallback') {
+              // Máy chủ chưa cấu hình FISH_AUDIO_API_KEY
+              cloudTtsActive = false;
+              break;
+            }
+          } else if (resp.status === 401 || resp.status === 403) {
+            cloudTtsActive = false;
+            break;
           }
-        } else {
-          elevenLabsActive = false;
+        } catch {
+          // retry transient network error
         }
-      } catch {
-        // fallback
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
       }
     }
 
-    if (!mp3Buf || mp3Buf.length === 0) {
+    // Chỉ fallback cục bộ khi máy chủ chưa cấu hình FISH_AUDIO_API_KEY
+    if ((!mp3Buf || mp3Buf.length === 0) && !cloudTtsActive) {
       const profile = resolveVoiceAndProsody(
         targetLang,
         voiceGender,
@@ -601,19 +743,21 @@ async function synthesizeCloudTtsTrack(
 
     const pct = Math.min(95, Math.round((completed / validSegments.length) * 100));
     const providerLabel =
-      elevenLabsUsedCount > 0
-        ? 'ElevenLabs Expressive AI'
-        : 'Đồng bộ Giọng Nam/Nữ tự nhiên';
+      fishAudioUsedCount > 0
+        ? `Fish Audio S3 Pro (Nhân bản giọng & cảm xúc gốc: ${fishClonedCount} câu)`
+        : elevenLabsUsedCount > 0
+          ? 'ElevenLabs Expressive AI'
+          : 'Cloud Voice AI';
     sendProcessProgress({
       phase: 'tts-dubbing',
       percent: pct,
       currentTimeSec: completed,
       totalDurationSec: validSegments.length,
-      message: `Đang tổng hợp ${providerLabel} (Chống mất câu & Chuẩn hóa êm tai): ${completed} / ${validSegments.length} câu (${pct}%)`,
+      message: `Đang tổng hợp ${providerLabel}: ${completed} / ${validSegments.length} câu (${pct}%)`,
     });
   }
 
-  // Vòng 2 (Cứu câu bị rớt): Chạy tuần tự có cập nhật tiến độ & giới hạn tối đa 2 lần thử/câu để không bao giờ treo
+  // Vòng 2 (Cứu câu bị rớt): Chạy tuần tự có cập nhật tiến độ & giữ nguyên Cloud TTS (không hạ về TTS trình duyệt)
   const missingIndices = clips
     .map((c, idx) => (c === null ? idx : -1))
     .filter((idx) => idx >= 0);
@@ -631,8 +775,8 @@ async function synthesizeCloudTtsTrack(
         totalDurationSec: validSegments.length,
         message: `Đang hoàn thiện bổ sung câu hụt (${mi + 1}/${missingIndices.length})...`,
       });
-      await new Promise((r) => setTimeout(r, 200));
-      const ok = await synthesizeOneSegment(idx, false);
+      await new Promise((r) => setTimeout(r, 300));
+      const ok = await synthesizeOneSegment(idx, cloudTtsActive);
       if (ok) {
         synthesizedCount++;
         rescued++;
@@ -1420,7 +1564,8 @@ ipcMain.handle(
             apiBaseUrl: args.apiBaseUrl,
             authToken: args.authToken,
             jobToken: args.jobToken,
-          }
+          },
+          args.videoPath
         );
         hasDubTrack = count > 0 && fs.existsSync(tempDubWavPath);
       }

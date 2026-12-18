@@ -494,26 +494,194 @@ export class DesktopController {
     };
   }
 
+  /**
+   * Bộ đóng gói MessagePack thuần TypeScript (không cần thư viện ngoài)
+   * dùng để gửi trực tiếp binary reference_audio lên Fish Audio /v1/tts (Kiểu A — Zero-Shot Cross-Lingual Cloning).
+   */
+  private encodeFishMsgPack(val: any): Buffer {
+    if (val === null || val === undefined) return Buffer.from([0xc0]);
+    if (typeof val === 'boolean') return Buffer.from([val ? 0xc3 : 0xc2]);
+    if (typeof val === 'number' && Number.isInteger(val)) {
+      if (val >= 0 && val <= 127) return Buffer.from([val]);
+      const b = Buffer.alloc(5);
+      b[0] = 0xd2;
+      b.writeInt32BE(val, 1);
+      return b;
+    }
+    if (typeof val === 'string') {
+      const sb = Buffer.from(val, 'utf8');
+      if (sb.length <= 31) return Buffer.concat([Buffer.from([0xa0 | sb.length]), sb]);
+      if (sb.length <= 255) return Buffer.concat([Buffer.from([0xd9, sb.length]), sb]);
+      const hdr = Buffer.alloc(3);
+      hdr[0] = 0xda;
+      hdr.writeUInt16BE(sb.length, 1);
+      return Buffer.concat([hdr, sb]);
+    }
+    if (Buffer.isBuffer(val)) {
+      if (val.length <= 255) return Buffer.concat([Buffer.from([0xc4, val.length]), val]);
+      if (val.length <= 65535) {
+        const hdr = Buffer.alloc(3);
+        hdr[0] = 0xc5;
+        hdr.writeUInt16BE(val.length, 1);
+        return Buffer.concat([hdr, val]);
+      }
+      const hdr = Buffer.alloc(5);
+      hdr[0] = 0xc6;
+      hdr.writeUInt32BE(val.length, 1);
+      return Buffer.concat([hdr, val]);
+    }
+    if (Array.isArray(val)) {
+      const parts: Uint8Array[] = [Buffer.from([0x90 | (val.length & 0x0f)])];
+      for (const item of val) parts.push(this.encodeFishMsgPack(item));
+      return Buffer.concat(parts);
+    }
+    if (typeof val === 'object') {
+      const entries = Object.entries(val).filter(([, v]) => v !== undefined);
+      const parts: Uint8Array[] = [Buffer.from([0x80 | (entries.length & 0x0f)])];
+      for (const [k, v] of entries) {
+        parts.push(this.encodeFishMsgPack(k));
+        parts.push(this.encodeFishMsgPack(v));
+      }
+      return Buffer.concat(parts);
+    }
+    return Buffer.from([0xc0]);
+  }
+
+  private applyFishEmotionTag(text: string, emotion: string): string {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return clean;
+    // Tránh chèn trùng nếu câu đã có thẻ diễn xuất (...) ở đầu
+    if (/^\([a-z\s-]{2,20}\)\s+/i.test(clean)) return clean;
+    const emo = (emotion || 'neutral').toLowerCase().trim();
+    const map: Record<string, string> = {
+      angry: '(angry)',
+      sad: '(sad)',
+      happy: '(excited)',
+      urgent: '(panicked)',
+      whisper: '(whispering)',
+    };
+    const tag = map[emo];
+    return tag ? `${tag} ${clean}` : clean;
+  }
+
   @Post('desktop/ai/tts-line')
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async synthesizeElevenLabsLine(@Body() body: any, @Req() req: any) {
     const userId = req.user.ma_nguoi_dung;
-    // Bắt buộc có jobToken hợp lệ (đã kiểm tra đủ số dư phút) + rate-limit để chặn spam rút cạn ElevenLabs credit
+    // Bắt buộc có jobToken hợp lệ (đã kiểm tra đủ số dư phút) + rate-limit cao đủ cho video dài 4-6 luồng song song
     this.verifyJobToken(String(body?.jobToken || ''), userId);
-    this.securityService.checkRateLimit(`desktop_tts:${userId}`, 180, 60);
+    this.securityService.checkRateLimit(`desktop_tts:${userId}`, 600, 60);
 
-    const apiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
     const text = String(body?.text || '').trim().slice(0, 1000);
     const targetLang = String(body?.targetLang || 'vi').trim().toLowerCase();
-    if (!apiKey || !text) {
+    const speaker = String(body?.speaker || 'female_young').trim();
+    const emotion = String(body?.emotion || 'neutral').trim();
+    const originalText = String(body?.originalText || '').trim().slice(0, 400);
+    const refAudioBase64 =
+      typeof body?.referenceAudioBase64 === 'string' ? body.referenceAudioBase64.trim() : '';
+
+    if (!text) {
       return { success: true, data: { provider: 'fallback', audioBase64: null } };
+    }
+
+    // =========================================================================
+    // ƯU TIÊN SỐ 1: FISH AUDIO S3 PRO (KIỂU A — ZERO-SHOT CROSS-LINGUAL CLONING)
+    // Lấy trực tiếp đoạn giọng gốc của nhân vật trong phim (referenceAudioBase64)
+    // để giữ nguyên chất giọng, giới tính, độ tuổi, cảm xúc & nhịp ngắt nghỉ!
+    // =========================================================================
+    const fishApiKey = (process.env.FISH_AUDIO_API_KEY || '').trim();
+    if (fishApiKey) {
+      const expressiveText = this.applyFishEmotionTag(text, emotion);
+      const primaryModel = (process.env.FISH_AUDIO_MODEL || 's3-pro-free').trim();
+      const fishModels = Array.from(new Set([primaryModel, 's2.1-pro-free']));
+
+      // Giọng cộng đồng tiếng Việt chuẩn phim trên Fish Audio (dùng khi đoạn gốc im lặng/nhiễu không clone được)
+      const isMaleSpeaker = speaker.includes('male');
+      const fallbackRefId = isMaleSpeaker
+        ? (process.env.FISH_AUDIO_VI_MALE_ID || '8e6df6520c4e404cab5d1ebb48a8c815').trim()
+        : (process.env.FISH_AUDIO_VI_FEMALE_ID || '9ac6a11757ed4662aff7cb64bc33e868').trim();
+
+      let refAudioBuf: Buffer | null = null;
+      if (refAudioBase64 && refAudioBase64.length >= 256 && refAudioBase64.length <= 1_800_000) {
+        try {
+          const decoded = Buffer.from(refAudioBase64, 'base64');
+          if (decoded.length >= 512) refAudioBuf = decoded;
+        } catch {
+          refAudioBuf = null;
+        }
+      }
+
+      // Thử chế độ 1: Zero-Shot Cloning từ chính giọng gốc nhân vật; nếu Fish báo 400 (âm gốc quá ồn/ngắn) -> thử chế độ 2: reference_id tiếng Việt
+      const attempts: Array<{ useInlineRef: boolean; model: string }> = [];
+      for (const m of fishModels) {
+        if (refAudioBuf) attempts.push({ useInlineRef: true, model: m });
+        attempts.push({ useInlineRef: false, model: m });
+      }
+
+      for (const att of attempts) {
+        try {
+          const payload: Record<string, any> = {
+            text: expressiveText,
+            format: 'mp3',
+            mp3_bitrate: 128,
+            normalize: true,
+          };
+          if (att.useInlineRef && refAudioBuf) {
+            payload.references = [{ audio: refAudioBuf, text: originalText }];
+          } else if (fallbackRefId) {
+            payload.reference_id = fallbackRefId;
+          }
+
+          const resp = await fetch('https://api.fish.audio/v1/tts', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${fishApiKey}`,
+              'Content-Type': 'application/msgpack',
+              model: att.model,
+            },
+            body: new Uint8Array(this.encodeFishMsgPack(payload)),
+            signal: AbortSignal.timeout(22_000),
+          });
+
+          if (resp.ok) {
+            const buf = Buffer.from(await resp.arrayBuffer());
+            if (buf.length >= 512) {
+              return {
+                success: true,
+                data: {
+                  provider: 'fish_audio',
+                  model: att.model,
+                  cloned: att.useInlineRef,
+                  audioBase64: buf.toString('base64'),
+                },
+              };
+            }
+          } else {
+            this.logger.warn(
+              `Fish Audio TTS (${att.model}, clone=${att.useInlineRef}) HTTP ${resp.status}`
+            );
+            // Nếu 401/403 (sai key) thì dừng vòng lặp ngay
+            if (resp.status === 401 || resp.status === 403) break;
+          }
+        } catch (err: any) {
+          this.logger.warn(`Fish Audio TTS error (${att.model}): ${err?.message || err}`);
+        }
+      }
+    }
+
+    const apiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
+    if (!apiKey) {
+      return {
+        success: true,
+        data: { provider: 'fallback', audioBase64: null, reason: 'fish_not_configured' },
+      };
     }
 
     // Các giọng mặc định của ElevenLabs (Sarah, Adam, Matilda, Bill, Lily) là giọng NGƯỜI ANH/MỸ
     // nên khi đọc tiếng Việt sẽ nghe như giọng Tây lơ lớ + méo tiếng ở mấy giây đầu rồi mới chuyển sang giọng Việt.
     // Do đó với tiếng Việt ('vi'), CHỈ dùng ElevenLabs khi đã cấu hình Voice ID người Việt bản xứ riêng
-    // (ELEVENLABS_VI_VOICE_FEMALE / ELEVENLABS_VI_VOICE_MALE); nếu chưa có -> chuyển thẳng sang giọng bản xứ thuần Việt 100% ngay từ giây 00:00!
+    // (ELEVENLABS_VI_VOICE_FEMALE / ELEVENLABS_VI_VOICE_MALE); nếu chưa có -> chuyển thẳng sang fallback.
     const hasNativeViVoices = Boolean(
       (process.env.ELEVENLABS_VI_VOICE_FEMALE || '').trim() ||
         (process.env.ELEVENLABS_VI_VOICE_MALE || '').trim()
@@ -524,9 +692,6 @@ export class DesktopController {
         data: { provider: 'fallback', audioBase64: null, reason: 'native_vi_preferred' },
       };
     }
-
-    const speaker = String(body?.speaker || 'female_young').trim();
-    const emotion = String(body?.emotion || 'neutral').trim();
 
     // 5 giọng ElevenLabs Multilingual v2 riêng biệt cho Nam/Nữ/Già/Trẻ/Trẻ em
     const voiceMap: Record<string, string> =
