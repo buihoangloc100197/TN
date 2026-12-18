@@ -1008,13 +1008,18 @@ async function synthesizeCloudTtsTrack(
   }
 
   if (synthesizedCount > 0) {
-    writeMonoWav24k(outWavPath, timeline);
+    // Cắt độ dài WAV đúng bằng max(độ dài video gốc, thời điểm kết thúc câu chót + 0.35s) để không thừa khoảng lặng dài mà vẫn giữ 100% câu chót!
+    const exactEndSample = Math.min(
+      timeline.length,
+      Math.max(Math.ceil(totalDurationSec * sampleRate), cursorSample + Math.floor(0.35 * sampleRate))
+    );
+    writeMonoWav24k(outWavPath, timeline.subarray(0, exactEndSample));
     sendProcessProgress({
       phase: 'tts-dubbing',
       percent: 100,
       currentTimeSec: validSegments.length,
       totalDurationSec: validSegments.length,
-      message: `Hoàn tất tổng hợp ${synthesizedCount}/${validSegments.length} câu giọng lồng tiếng (Trọn âm cuối • 0% đè tiếng)`,
+      message: `Hoàn tất tổng hợp ${synthesizedCount}/${validSegments.length} câu giọng lồng tiếng (Trọn câu chót • 0% đè tiếng)`,
     });
   }
   return { count: synthesizedCount, placedSegments };
@@ -1801,17 +1806,29 @@ ipcMain.handle(
       const subFilter = hasSubtitles && fs.existsSync(tempAssPath)
         ? `ass='${escapedAss}'`
         : '';
+      // Nếu câu chót tiếng Việt kéo dài hơn khung hình cuối video gốc -> tự giữ khung hình cuối (tpad clone) vừa khít để KHÔNG BAO GIỜ bị cắt mất câu chót!
+      const lastSubEndSec =
+        placedSubSegments.length > 0
+          ? placedSubSegments[placedSubSegments.length - 1].end
+          : totalSec;
+      const extraTailSec =
+        hasDubTrack && lastSubEndSec > totalSec + 0.15
+          ? Math.min(8, Number((lastSubEndSec - totalSec + 0.35).toFixed(2)))
+          : 0;
+      const tpadFilter =
+        extraTailSec > 0 ? `tpad=stop_mode=clone:stop_duration=${extraTailSec}` : '';
+
       const combinedVf = hasVideoStream
-        ? [scaleFilter, subFilter, 'format=yuv420p'].filter(Boolean).join(',')
+        ? [tpadFilter, scaleFilter, subFilter, 'format=yuv420p'].filter(Boolean).join(',')
         : '';
 
       // Tỷ lệ hòa trộn âm thanh êm tai, ấm và tự nhiên (KHÔNG dùng dynaudnorm gây bơm nén chói tai):
       // - Giọng Việt đã chuẩn hóa RMS từng câu -> lọc sạch ù trầm (<75Hz) & chói gắt (>11kHz), tăng ấm 240Hz, Stereo 48kHz
-      // - Giữ nền nhạc/SFX gốc êm dịu ở 14% để video có không khí tự nhiên mà giọng Việt vẫn nổi rõ dễ nghe
+      // - Dùng duration=longest để câu chót luôn phát trọn vẹn 100% không bị cắt ngang theo độ dài audio gốc
       const dubChain =
         '[1:a:0]aformat=channel_layouts=stereo,aresample=48000,highpass=f=75,lowpass=f=11000,equalizer=f=240:t=q:w=1.2:g=1.8,volume=1.30[dub]';
       const audioMixFilter = hasAudioStream
-        ? `[0:a:0]volume=0.14[orig];${dubChain};[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
+        ? `[0:a:0]volume=0.14[orig];${dubChain};[orig][dub]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
         : `${dubChain.replace('[dub]', ',alimiter=limit=0.95[aout]')}`;
 
       // KHÔNG dùng +igndts vì sẽ làm hỏng thứ tự B-frame của H.264/HEVC gây đen màn hình!
