@@ -223,8 +223,9 @@ function trimAndNormalizePcm24k(pcmBuf: Buffer, emotion?: string): Float32Array 
     raw[i] = pcmBuf.readInt16LE(i * 2) / 32768;
   }
 
-  // 1. Cắt bỏ khoảng lặng thừa ở đầu & cuối mỗi câu TTS (tránh chiếm chỗ câu kế tiếp)
-  const silenceThreshold = 0.008;
+  // 1. Cắt bỏ khoảng lặng thừa ở đầu & cuối mỗi câu TTS — giữ ngưỡng thấp (0.0035) và đuôi dài 110ms
+  // để KHÔNG BAO GIỜ cắt mất âm cuối mềm của tiếng Việt (nh, ng, m, nguyên âm cuối)
+  const silenceThreshold = 0.0035;
   let startIdx = 0;
   while (startIdx < total && Math.abs(raw[startIdx]) < silenceThreshold) {
     startIdx++;
@@ -235,10 +236,11 @@ function trimAndNormalizePcm24k(pcmBuf: Buffer, emotion?: string): Float32Array 
   }
   if (endIdx <= startIdx) return new Float32Array(0);
 
-  // Giữ đệm tự nhiên 20ms (480 samples) hai đầu để không bị cụt chữ
-  const pad = 480;
-  const s = Math.max(0, startIdx - pad);
-  const e = Math.min(total, endIdx + pad + 1);
+  // Giữ đệm đầu 15ms (360 samples) và đệm đuôi 110ms (2640 samples) để kết câu trọn vẹn, tự nhiên
+  const leadPad = 360;
+  const tailPad = 2640;
+  const s = Math.max(0, startIdx - leadPad);
+  const e = Math.min(total, endIdx + tailPad + 1);
   const trimmed = raw.slice(s, e);
 
   // 2. Chuẩn hóa âm lượng êm tai kèm sắc thái động lực nhẹ theo cảm xúc (không gây méo tiếng)
@@ -552,35 +554,202 @@ function sliceReferenceWavBase64(
   return wav.toString('base64');
 }
 
+interface SubtitleSegInput {
+  id: number;
+  start: number;
+  end: number;
+  originalText?: string;
+  translatedText: string;
+  speaker?: string;
+  emotion?: string;
+}
+
+interface PlacedSubtitleSeg {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/**
+ * Tự động tách các đoạn thoại quá dài (khi Whisper gộp 5-8 câu vào 1 segment duy nhất)
+ * thành từng câu ngắn độc lập (tối đa 1-2 dòng, <= 58 ký tự) để:
+ * 1. Không bao giờ hiện 1 mảng chữ 4-5 dòng che màn hình.
+ * 2. Mỗi câu ngắn được Fish Audio đọc ổn định giọng & dứt câu tròn trịa.
+ */
+function splitLongSegments(segments: SubtitleSegInput[]): SubtitleSegInput[] {
+  const result: SubtitleSegInput[] = [];
+  let nextId = 1;
+
+  for (const seg of segments || []) {
+    const rawText = String(seg.translatedText || '').replace(/\s+/g, ' ').trim();
+    if (!rawText) continue;
+
+    const segStart = Math.max(0, Number(seg.start || 0));
+    const segEnd = Math.max(segStart + 0.4, Number(seg.end || segStart + 1.5));
+    const segDur = segEnd - segStart;
+
+    // 1. Tách theo dấu kết thúc câu (. ! ? 。 ！ ？)
+    const sentenceParts = rawText
+      .split(/(?<=[.!?。！？])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    // 2. Nếu 1 câu đơn vẫn quá dài (> 58 ký tự), tách tiếp theo dấu phẩy hoặc theo cụm từ (<= 11 từ)
+    const finalChunks: string[] = [];
+    for (const part of sentenceParts) {
+      if (part.length <= 58) {
+        finalChunks.push(part);
+        continue;
+      }
+      const clauseParts = part
+        .split(/(?<=[,;:])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const cl of clauseParts) {
+        if (cl.length <= 58) {
+          finalChunks.push(cl);
+        } else {
+          const words = cl.split(/\s+/).filter(Boolean);
+          let buf: string[] = [];
+          for (const w of words) {
+            if (buf.length > 0 && (buf.join(' ').length + w.length + 1 > 52 || buf.length >= 10)) {
+              finalChunks.push(buf.join(' '));
+              buf = [w];
+            } else {
+              buf.push(w);
+            }
+          }
+          if (buf.length > 0) finalChunks.push(buf.join(' '));
+        }
+      }
+    }
+
+    if (finalChunks.length <= 1) {
+      result.push({ ...seg, id: nextId++, start: segStart, end: segEnd, translatedText: rawText });
+      continue;
+    }
+
+    // Phân bổ lại mốc thời gian theo tỷ trọng độ dài ký tự
+    const totalChars = finalChunks.reduce((acc, c) => acc + Math.max(1, c.length), 0);
+    let cursor = segStart;
+    for (let i = 0; i < finalChunks.length; i++) {
+      const chunk = finalChunks[i];
+      const weight = Math.max(1, chunk.length) / totalChars;
+      const chunkEnd = i === finalChunks.length - 1 ? segEnd : Math.min(segEnd, cursor + segDur * weight);
+      result.push({
+        ...seg,
+        id: nextId++,
+        start: cursor,
+        end: Math.max(cursor + 0.35, chunkEnd),
+        translatedText: chunk,
+      });
+      cursor = chunkEnd;
+    }
+  }
+
+  return result;
+}
+
+function formatAssTime(sec: number): string {
+  const safe = Math.max(0, sec);
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = Math.floor(safe % 60);
+  const cs = Math.min(99, Math.floor((safe - Math.floor(safe)) * 100));
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function escapeAssText(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\{/g, '\\{').replace(/\}/g, '\\}');
+}
+
+/**
+ * Tạo tệp phụ đề .ASS hiệu ứng hiện LẦN LƯỢT TỪNG CHỮ TỪ TRÁI QUA PHẢI
+ * khớp chính xác theo thời điểm thực tế nhân vật nói từng câu (hết câu chuyển sang câu tiếp).
+ * Ví dụ: "Bạn" -> "Bạn đi" -> "Bạn đi đâu" -> "Bạn đi đâu đó"
+ */
+function writeProgressiveWordByWordAss(placedSegments: PlacedSubtitleSeg[], assPath: string): void {
+  const header = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    'PlayResX: 1280',
+    'PlayResY: 720',
+    'WrapStyle: 2',
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: ZorenWord,Arial,36,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3.2,1.2,2,48,48,78,1',
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+
+  const dialogues: string[] = [];
+  const sorted = (placedSegments || [])
+    .filter((s) => s.text && s.text.trim().length > 0 && s.end > s.start)
+    .slice()
+    .sort((a, b) => a.start - b.start);
+
+  for (let i = 0; i < sorted.length; i++) {
+    const seg = sorted[i];
+    const nextSeg = i + 1 < sorted.length ? sorted[i + 1] : null;
+    const startSec = Math.max(0, seg.start);
+    let endSec = Math.max(startSec + 0.25, seg.end);
+    if (nextSeg && endSec > nextSeg.start - 0.02) {
+      endSec = Math.max(startSec + 0.18, nextSeg.start - 0.02);
+    }
+
+    const words = seg.text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+    if (words.length === 0) continue;
+
+    // Chia thời gian cho từng từ theo tỷ trọng độ dài ký tự (+ nhịp nghỉ nhẹ ở dấu phẩy)
+    const weights = words.map((w) => {
+      let wt = Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, '').length);
+      if (/[,;:]$/.test(w)) wt += 2.2;
+      if (/[.!?]$/.test(w)) wt += 1.5;
+      return wt;
+    });
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    const dur = endSec - startSec;
+
+    let t = startSec;
+    for (let wi = 0; wi < words.length; wi++) {
+      const wEnd = wi === words.length - 1 ? endSec : Math.min(endSec, t + (dur * weights[wi]) / totalWeight);
+      if (wEnd > t + 0.01) {
+        const progressiveText = escapeAssText(words.slice(0, wi + 1).join(' '));
+        dialogues.push(
+          `Dialogue: 0,${formatAssTime(t)},${formatAssTime(wEnd)},ZorenWord,,0,0,0,,${progressiveText}`
+        );
+      }
+      t = wEnd;
+    }
+  }
+
+  fs.writeFileSync(assPath, [...header, ...dialogues, ''].join('\r\n'), 'utf-8');
+}
+
 async function synthesizeCloudTtsTrack(
   ffmpegBin: string,
-  segments: Array<{
-    id: number;
-    start: number;
-    end: number;
-    originalText?: string;
-    translatedText: string;
-    speaker?: string;
-    emotion?: string;
-  }>,
+  segments: SubtitleSegInput[],
   targetLang: string,
   voiceGender: 'auto' | 'female' | 'male',
   totalDurationSec: number,
   outWavPath: string,
   cloudApi?: { apiBaseUrl?: string; authToken?: string; jobToken?: string },
   sourceVideoPath?: string
-): Promise<number> {
+): Promise<{ count: number; placedSegments: PlacedSubtitleSeg[] }> {
   // Sắp xếp nghiêm ngặt theo mốc thời gian tăng dần để chống đè tiếng giữa các dòng
   const validSegments = (segments || [])
     .filter((s) => s.translatedText && s.translatedText.trim().length > 0)
     .slice()
     .sort((a, b) => Number(a.start || 0) - Number(b.start || 0));
-  if (validSegments.length === 0) return 0;
+  if (validSegments.length === 0) return { count: 0, placedSegments: [] };
 
   const sampleRate = 24000;
   const maxEnd = Math.max(
-    totalDurationSec + 3,
-    ...validSegments.map((s) => Number(s.end || 0) + 5)
+    totalDurationSec + 12,
+    ...validSegments.map((s) => Number(s.end || 0) + 12)
   );
   const timeline = new Float32Array(Math.ceil(maxEnd * sampleRate));
 
@@ -709,9 +878,9 @@ async function synthesizeCloudTtsTrack(
       let samples = trimAndNormalizePcm24k(rawPcm, seg.emotion);
       const clipSec = samples.length / sampleRate;
 
-      // Chỉ gọi FFmpeg atempo lần 2 khi câu thực sự tràn >22% khung thời gian (tránh bóp méo tiếng & giảm 50% số lần chạy FFmpeg!)
-      if (clipSec > maxWindowSec * 1.22 && maxWindowSec >= 0.55) {
-        const fitRatio = Math.min(1.16, clipSec / (maxWindowSec * 1.08));
+      // Chỉ gọi FFmpeg atempo lần 2 khi câu thực sự tràn >15% khung thời gian (nén nhịp nhẹ tối đa 1.22x để kịp khung mà KHÔNG bao giờ cắt cụt chữ cuối!)
+      if (clipSec > maxWindowSec * 1.15 && maxWindowSec >= 0.55) {
+        const fitRatio = Math.min(1.22, clipSec / (maxWindowSec * 1.04));
         if (fitRatio > 1.04) {
           try {
             const fittedPcm = await decodeAudioBufferToPcm24k(ffmpegBin, mp3Buf, fitRatio);
@@ -804,48 +973,36 @@ async function synthesizeCloudTtsTrack(
     }
   }
 
-  // Bước 2: Ghép tuần tự lên timeline — KHÔNG đè tiếng, KHÔNG cắt cụt chữ cuối
-  const minGapSamples = Math.floor(0.06 * sampleRate); // 60ms khoảng thở tự nhiên giữa 2 câu
-  const maxNudgeSamples = Math.floor(0.55 * sampleRate); // cho phép dịch nhẹ tối đa 0.55s để câu đọc trọn vẹn
+  // Bước 2: Ghép tuần tự lên timeline — ĐỌC TRỌN VẸN 100% ÂM CUỐI CÂU, KHÔNG BAO GIỜ CẮT CỤT CHỮ CUỐI
+  const minGapSamples = Math.floor(0.14 * sampleRate); // 140ms khoảng thở tự nhiên giữa 2 câu
   let cursorSample = 0;
+  const placedSegments: PlacedSubtitleSeg[] = [];
 
   for (let i = 0; i < validSegments.length; i++) {
     const samples = clips[i];
     if (!samples || samples.length === 0) continue;
 
     const seg = validSegments[i];
-    const nextSeg = i + 1 < validSegments.length ? validSegments[i + 1] : null;
     const idealStart = Math.max(0, Math.floor(Number(seg.start || 0) * sampleRate));
 
+    // Nếu câu trước vừa kết thúc, đợi đủ khoảng thở 140ms rồi mới bắt đầu câu kế tiếp (KHÔNG đẩy đè hay cắt âm cuối!)
     let startSample = idealStart;
     if (cursorSample > 0 && startSample < cursorSample + minGapSamples) {
-      startSample = Math.min(cursorSample + minGapSamples, idealStart + maxNudgeSamples);
-      if (startSample < cursorSample) {
-        startSample = cursorSample;
-      }
+      startSample = cursorSample + minGapSamples;
     }
 
-    let maxAllowedSamples = samples.length;
-    if (nextSeg) {
-      const nextIdealStart = Math.floor(Number(nextSeg.start || 0) * sampleRate);
-      // Chỉ cắt mép mềm nếu thực sự tràn quá 0.45s sang câu kế tiếp
-      const hardEnd = nextIdealStart + Math.floor(0.45 * sampleRate) - minGapSamples;
-      if (hardEnd > startSample + Math.floor(0.35 * sampleRate)) {
-        maxAllowedSamples = Math.min(samples.length, hardEnd - startSample);
-      }
-    }
-
-    const writeLen = Math.min(maxAllowedSamples, timeline.length - startSample);
+    const writeLen = Math.min(samples.length, timeline.length - startSample);
     if (writeLen <= 0) continue;
 
-    const tailFade = writeLen < samples.length ? Math.min(960, Math.floor(writeLen / 3)) : 0;
     for (let k = 0; k < writeLen; k++) {
-      let v = samples[k];
-      if (tailFade > 0 && k >= writeLen - tailFade) {
-        v *= (writeLen - k) / tailFade;
-      }
-      timeline[startSample + k] = v;
+      timeline[startSample + k] = samples[k];
     }
+
+    placedSegments.push({
+      start: startSample / sampleRate,
+      end: (startSample + writeLen) / sampleRate,
+      text: seg.translatedText.replace(/\s+/g, ' ').trim(),
+    });
 
     cursorSample = startSample + writeLen;
   }
@@ -857,10 +1014,10 @@ async function synthesizeCloudTtsTrack(
       percent: 100,
       currentTimeSec: validSegments.length,
       totalDurationSec: validSegments.length,
-      message: `Hoàn tất tổng hợp ${synthesizedCount}/${validSegments.length} câu giọng lồng tiếng tự nhiên (Đầy đủ câu • 0% đè tiếng)`,
+      message: `Hoàn tất tổng hợp ${synthesizedCount}/${validSegments.length} câu giọng lồng tiếng (Trọn âm cuối • 0% đè tiếng)`,
     });
   }
-  return synthesizedCount;
+  return { count: synthesizedCount, placedSegments };
 }
 
 function sendProcessProgress(payload: FfmpegProgressEvent): void {
@@ -1542,19 +1699,13 @@ ipcMain.handle(
       outputVideoPath = path.join(outDir, `${baseName}_zoren.mp4`);
     }
 
-    const srtContent = (args.segments || [])
-      .map(
-        (seg, idx) =>
-          `${idx + 1}\r\n${formatSrtTime(seg.start)} --> ${formatSrtTime(seg.end)}\r\n${seg.translatedText}\r\n`
-      )
-      .join('\r\n');
-    fs.writeFileSync(srtPath, srtContent, 'utf-8');
+    // Tách sạch các segment bị Whisper gộp quá dài (5-8 câu viết liền) thành từng câu ngắn độc lập (<= 58 ký tự)
+    const cleanSegments = splitLongSegments(args.segments || []);
 
     const totalSec = Math.max(1, Number(args.durationSec || 60));
     const shouldDub =
       (args.audioMode || 'dubbing') === 'dubbing' &&
-      Array.isArray(args.segments) &&
-      args.segments.length > 0;
+      cleanSegments.length > 0;
 
     const tempDubWavPath = path.join(
       os.tmpdir(),
@@ -1562,11 +1713,17 @@ ipcMain.handle(
     );
 
     let hasDubTrack = false;
+    let placedSubSegments: PlacedSubtitleSeg[] = cleanSegments.map((s) => ({
+      start: s.start,
+      end: s.end,
+      text: s.translatedText,
+    }));
+
     try {
       if (shouldDub) {
-        const count = await synthesizeCloudTtsTrack(
+        const ttsResult = await synthesizeCloudTtsTrack(
           ffmpegBin,
-          args.segments,
+          cleanSegments,
           args.targetLang || 'vi',
           args.voiceGender || 'auto',
           totalSec,
@@ -1578,13 +1735,24 @@ ipcMain.handle(
           },
           args.videoPath
         );
-        hasDubTrack = count > 0 && fs.existsSync(tempDubWavPath);
+        hasDubTrack = ttsResult.count > 0 && fs.existsSync(tempDubWavPath);
+        if (ttsResult.placedSegments.length > 0) {
+          placedSubSegments = ttsResult.placedSegments;
+        }
       }
+
+      // Xuất tệp .SRT khớp chính xác từng câu ngắn & mốc thời gian đã phát thực tế
+      const srtContent = placedSubSegments
+        .map(
+          (seg, idx) =>
+            `${idx + 1}\r\n${formatSrtTime(seg.start)} --> ${formatSrtTime(seg.end)}\r\n${seg.text}\r\n`
+        )
+        .join('\r\n');
+      fs.writeFileSync(srtPath, srtContent, 'utf-8');
 
       const hasSubtitles =
         Boolean(args.burnSubtitles) &&
-        Array.isArray(args.segments) &&
-        args.segments.length > 0;
+        placedSubSegments.length > 0;
 
       // Kiểm tra nhanh luồng video/audio của tệp nguồn với probesize/analyzeduration 100M
       // (tránh bỏ sót luồng hình ở các file Douyin/HLS có metadata dài hoặc cảnh báo ngay nếu file gốc hoàn toàn không có hình)
@@ -1610,14 +1778,15 @@ ipcMain.handle(
         );
       }
 
-      // Sao chép .srt sang tệp tạm thuần ASCII để tránh lỗi libass/FFmpeg khi đường dẫn chứa ký tự Trung/Nhật, '#', '：'
-      const tempSrtPath = path.join(os.tmpdir(), `zoren_sub_${Date.now()}.srt`);
+      // Tạo tệp phụ đề .ASS hiệu ứng hiện từng chữ từ trái qua phải (khớp thời điểm thực tế nhân vật nói)
+      // đặt ở đường dẫn thuần ASCII để tránh lỗi libass/FFmpeg với ký tự Trung/Nhật, '#', '：'
+      const tempAssPath = path.join(os.tmpdir(), `zoren_sub_${Date.now()}.ass`);
       const tempOutMp4Path = path.join(os.tmpdir(), `zoren_out_${Date.now()}.mp4`);
-      if (hasSubtitles && fs.existsSync(srtPath)) {
-        fs.copyFileSync(srtPath, tempSrtPath);
+      if (hasSubtitles) {
+        writeProgressiveWordByWordAss(placedSubSegments, tempAssPath);
       }
 
-      const escapedSrt = (fs.existsSync(tempSrtPath) ? tempSrtPath : srtPath)
+      const escapedAss = tempAssPath
         .replace(/\\/g, '/')
         .replace(/:/g, '\\:')
         .replace(/'/g, "\\'");
@@ -1629,8 +1798,8 @@ ipcMain.handle(
       // Luôn đảm bảo kích thước chẵn (chia hết cho 2) để libx264 + yuv420p không bao giờ lỗi trên video kích thước lẻ (TikTok/quay màn hình)
       const scaleFilter =
         resMap[args.resolution || 'original'] || 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
-      const subFilter = hasSubtitles
-        ? `subtitles='${escapedSrt}':force_style='FontName=Arial,FontSize=19,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2.2,Shadow=1,MarginV=68,MarginL=28,MarginR=28'`
+      const subFilter = hasSubtitles && fs.existsSync(tempAssPath)
+        ? `ass='${escapedAss}'`
         : '';
       const combinedVf = hasVideoStream
         ? [scaleFilter, subFilter, 'format=yuv420p'].filter(Boolean).join(',')
@@ -1819,7 +1988,7 @@ ipcMain.handle(
           }
         }
       } finally {
-        for (const tmp of [tempSrtPath, tempOutMp4Path]) {
+        for (const tmp of [tempAssPath, tempOutMp4Path]) {
           if (fs.existsSync(tmp)) {
             try {
               fs.unlinkSync(tmp);
