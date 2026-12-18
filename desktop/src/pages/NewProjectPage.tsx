@@ -191,6 +191,10 @@ export const NewProjectPage: React.FC<{
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [etaSec, setEtaSec] = useState<number | null>(null);
+  const [totalEstimatedSec, setTotalEstimatedSec] = useState<number | null>(null);
+  const ttsStartMsRef = useRef<number | null>(null);
+  const activeDurationSecRef = useRef<number>(60);
+  const activeAudioModeRef = useRef<'dubbing' | 'subtitle_only'>('dubbing');
   const [liveTranslatedPreview, setLiveTranslatedPreview] = useState<
     Array<{ original: string; translated: string }>
   >([]);
@@ -255,17 +259,36 @@ export const NewProjectPage: React.FC<{
       setLastHeartbeatAt(Date.now());
       setCurrentActionText(payload.message);
 
-      // Tính ETA còn lại cho bước FFmpeg/TTS
-      if (payload.phase === 'render-video' || payload.phase === 'extract-audio') {
+      // Tính tổng thời gian ĐẾM NGƯỢC CÒN LẠI ĐẾN KHI XONG TOÀN BỘ VIDEO (bao gồm cả các bước kế tiếp)
+      const vidDur = Math.max(10, activeDurationSecRef.current || 60);
+      const isDub = activeAudioModeRef.current === 'dubbing';
+      const estRenderTail = Math.max(5, Math.round(vidDur * 0.08) + 3);
+      const estTtsTail = isDub ? Math.max(10, Math.round(vidDur * 0.14) + 5) : 0;
+      const estTranslateTail = Math.max(6, Math.round(vidDur * 0.04) + 4);
+
+      if (payload.phase === 'extract-audio') {
         const speedMatch = String(payload.speed || '').match(/([\d.]+)/);
         const speedNum = speedMatch ? parseFloat(speedMatch[1]) : 0;
-        const remainVideo = Math.max(0, (payload.totalDurationSec || 0) - (payload.currentTimeSec || 0));
-        if (speedNum > 0.05 && remainVideo > 0) {
-          setEtaSec(Math.max(1, Math.round(remainVideo / speedNum)));
-        }
+        const remainExtract =
+          speedNum > 0.05
+            ? Math.max(0, ((payload.totalDurationSec || vidDur) - (payload.currentTimeSec || 0)) / speedNum)
+            : 4;
+        setEtaSec(Math.max(1, Math.round(remainExtract + estTranslateTail + estTtsTail + estRenderTail)));
       } else if (payload.phase === 'tts-dubbing' && payload.totalDurationSec > 0) {
-        const remainLines = Math.max(0, payload.totalDurationSec - (payload.currentTimeSec || 0));
-        setEtaSec(Math.max(1, Math.round(remainLines * 0.35)));
+        if (!ttsStartMsRef.current) ttsStartMsRef.current = Date.now();
+        const doneLines = Math.max(0, payload.currentTimeSec || 0);
+        const remainLines = Math.max(0, payload.totalDurationSec - doneLines);
+        const elapsedTtsSec = Math.max(1, (Date.now() - ttsStartMsRef.current) / 1000);
+        const secPerLine = doneLines >= 4 ? elapsedTtsSec / doneLines : 0.45;
+        const remainTts = remainLines * secPerLine;
+        setEtaSec(Math.max(1, Math.round(remainTts + estRenderTail)));
+      } else if (payload.phase === 'render-video') {
+        const speedMatch = String(payload.speed || '').match(/([\d.]+)/);
+        const speedNum = speedMatch ? parseFloat(speedMatch[1]) : 0;
+        const remainVideo = Math.max(0, (payload.totalDurationSec || vidDur) - (payload.currentTimeSec || 0));
+        if (speedNum > 0.05 && remainVideo > 0) {
+          setEtaSec(Math.max(1, Math.round(remainVideo / speedNum) + 2));
+        }
       }
 
       if (payload.phase === 'extract-audio') {
@@ -472,6 +495,15 @@ export const NewProjectPage: React.FC<{
     setActivityLogs([]);
     setLiveTelemetry(null);
     setElapsedSec(0);
+    ttsStartMsRef.current = null;
+    activeDurationSecRef.current = durationSec;
+    activeAudioModeRef.current = audioMode;
+    const initTotalEta =
+      audioMode === 'dubbing'
+        ? Math.max(20, Math.round(durationSec * 0.24) + 12)
+        : Math.max(12, Math.round(durationSec * 0.10) + 8);
+    setTotalEstimatedSec(initTotalEta);
+    setEtaSec(initTotalEta);
     setLastHeartbeatAt(Date.now());
     setStep(2);
     setRunning(true);
@@ -480,9 +512,11 @@ export const NewProjectPage: React.FC<{
 
     try {
       // ===== BƯỚC 1: KHỞI TẠO & TRÍCH XUẤT ÂM THANH =====
-      setCurrentActionText('Đang kiểm tra số dư phút & khởi tạo phiên xử lý trên máy chủ...');
+      setCurrentActionText(`Đang khởi tạo phiên xử lý (Dự kiến hoàn tất trong ~${formatDurationClock(initTotalEta)})...`);
       updateSubStep('1.1', { status: 'running', detail: 'Đang kết nối máy chủ ZOREN...' });
-      pushLog(`Bắt đầu dự án "${projectTitle || selectedFile.name}" (${formatDurationClock(durationSec)} • dự kiến ${estimatedMinutes} phút).`);
+      pushLog(
+        `Bắt đầu dự án "${projectTitle || selectedFile.name}" (${formatDurationClock(durationSec)} • dự kiến xong trong ~${formatDurationClock(initTotalEta)}).`
+      );
 
       const reserveRes = await apiClient.post('/desktop/jobs/reserve', {
         durationSeconds: durationSec,
@@ -600,9 +634,11 @@ export const NewProjectPage: React.FC<{
       let completedLines = 0;
       let lastProviderUsed = 'AI';
 
-      // Ước tính ETA ban đầu cho bước dịch (~10s cho mỗi đợt 3 cụm song song)
+      // Ước tính tổng thời gian còn lại (bao gồm cả bước TTS + Render phía sau)
+      const estTtsAfterTrans = audioMode === 'dubbing' ? Math.max(10, Math.round(rawSegments.length * 0.42)) : 0;
+      const estRenderAfterTrans = Math.max(5, Math.round(durationSec * 0.08) + 3);
       const initialTranslateEta = Math.max(6, Math.ceil(totalChunks / TRANSLATE_CONCURRENCY) * 10);
-      setEtaSec(initialTranslateEta);
+      setEtaSec(initialTranslateEta + estTtsAfterTrans + estRenderAfterTrans);
 
       updateSubStep('3.1', {
         status: 'running',
@@ -677,7 +713,7 @@ export const NewProjectPage: React.FC<{
           remainingChunks > 0
             ? Math.max(2, Math.round((elapsedTransSec / completedChunks) * remainingChunks))
             : 0;
-        setEtaSec(estimatedRemainSec > 0 ? estimatedRemainSec : null);
+        setEtaSec(Math.max(1, estimatedRemainSec + estTtsAfterTrans + estRenderAfterTrans));
 
         // Cập nhật 2 câu vừa dịch xong nhất để người dùng thấy trực tiếp AI đang chạy thật
         const freshPreviews = chunkSegs
@@ -849,6 +885,7 @@ export const NewProjectPage: React.FC<{
       pushLog('Hoàn tất toàn bộ quy trình! Thành phẩm đã sẵn sàng trên máy tính.', 'success');
 
       setProgress(100);
+      setEtaSec(0);
       setRunning(false);
       addLocalProject({
         id: aiData.jobId || `proj_${Date.now()}`,
@@ -1497,9 +1534,19 @@ export const NewProjectPage: React.FC<{
                   <Tag icon={<ClockCircleOutlined />} color="blue" className="m-0 px-2.5 py-1 text-xs">
                     Đã chạy: {formatDurationClock(elapsedSec)}
                   </Tag>
-                  {running && etaSec !== null && etaSec > 0 && (
-                    <Tag color="purple" className="m-0 px-2.5 py-1 text-xs font-semibold">
-                      Còn khoảng: ~{formatDurationClock(etaSec)}
+                  {totalEstimatedSec !== null && running && (
+                    <Tag color="cyan" className="m-0 px-2.5 py-1 text-xs">
+                      Dự kiến tổng: ~{formatDurationClock(totalEstimatedSec)}
+                    </Tag>
+                  )}
+                  {etaSec !== null && (
+                    <Tag
+                      color={etaSec === 0 ? 'success' : 'purple'}
+                      className="m-0 px-2.5 py-1 text-xs font-semibold"
+                    >
+                      {etaSec === 0
+                        ? 'Đếm ngược: 00:00 (Đã xong!)'
+                        : `Đếm ngược: ${formatDurationClock(etaSec)}`}
                     </Tag>
                   )}
                   {running && (

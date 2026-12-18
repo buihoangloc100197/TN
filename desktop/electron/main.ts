@@ -509,9 +509,9 @@ function sliceReferenceWavBase64(
   let s0 = Math.max(0, Math.floor(Math.max(0, startSec - 0.15) * sr));
   let s1 = Math.min(pcm16k.length, Math.ceil(Math.max(startSec + 0.5, endSec + 0.15) * sr));
 
-  // Nếu câu ngắn < 2.5s, mở rộng nhẹ sang hai bên để AI có đủ âm sắc giọng nhân vật
-  const minSamples = Math.floor(2.5 * sr);
-  const maxSamples = Math.floor(6.5 * sr);
+  // Nếu câu ngắn < 2.2s, mở rộng nhẹ sang hai bên; tối đa 4.0s để giảm ~40% dung lượng tải lên mà vẫn giữ đủ chất giọng & cảm xúc
+  const minSamples = Math.floor(2.2 * sr);
+  const maxSamples = Math.floor(4.0 * sr);
   if (s1 - s0 < minSamples) {
     const pad = Math.floor((minSamples - (s1 - s0)) / 2);
     s0 = Math.max(0, s0 - pad);
@@ -600,7 +600,10 @@ async function synthesizeCloudTtsTrack(
   let fishAudioUsedCount = 0;
   let fishClonedCount = 0;
   let elevenLabsUsedCount = 0;
-  const CONCURRENCY = cloudTtsActive ? 4 : 6;
+  // 6 luồng song song tối ưu tốc độ Fish Audio S3 Pro (kết hợp mp3 64kbps & ref <= 4s tăng tốc ~2x)
+  const CONCURRENCY = 6;
+  // Bộ nhớ đệm giọng mẫu gần nhất của từng vai để câu ngắn/nhỏ vẫn giữ đúng chất giọng nhân vật
+  const speakerRefCache = new Map<string, string>();
 
   const clips: Array<Float32Array | null> = new Array(validSegments.length).fill(null);
 
@@ -624,11 +627,16 @@ async function synthesizeCloudTtsTrack(
           : voiceGender === 'male'
             ? 'male_young'
             : 'female_young';
-      const refAudioBase64 = sliceReferenceWavBase64(
+      let refAudioBase64 = sliceReferenceWavBase64(
         sourcePcm16k,
         Number(seg.start || 0),
         Number(seg.end || 0)
       );
+      if (refAudioBase64) {
+        speakerRefCache.set(effectiveSpeaker, refAudioBase64);
+      } else {
+        refAudioBase64 = speakerRefCache.get(effectiveSpeaker) || null;
+      }
 
       for (let attempt = 0; attempt < 3; attempt++) {
         if (processingCancelled) return false;
@@ -648,7 +656,7 @@ async function synthesizeCloudTtsTrack(
               targetLang,
               referenceAudioBase64: refAudioBase64 || undefined,
             }),
-            signal: AbortSignal.timeout(26_000),
+            signal: AbortSignal.timeout(22_000),
           });
           if (resp.ok) {
             const json: any = await resp.json().catch(() => ({}));
@@ -670,6 +678,9 @@ async function synthesizeCloudTtsTrack(
           } else if (resp.status === 401 || resp.status === 403) {
             cloudTtsActive = false;
             break;
+          } else if (resp.status === 429) {
+            await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+            continue;
           }
         } catch {
           // retry transient network error

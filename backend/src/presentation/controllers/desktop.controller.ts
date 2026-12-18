@@ -624,7 +624,7 @@ export class DesktopController {
           const payload: Record<string, any> = {
             text: expressiveText,
             format: 'mp3',
-            mp3_bitrate: 128,
+            mp3_bitrate: 64,
             normalize: true,
           };
           if (att.useInlineRef && refAudioBuf) {
