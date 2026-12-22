@@ -165,7 +165,7 @@ async function bootstrap() {
     },
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     allowedHeaders:
-      'Content-Type, Accept, Authorization, Idempotency-Key, x-payos-signature, Range, Cache-Control, Pragma, Expires',
+      'Content-Type, Accept, Authorization, Idempotency-Key, X-Zoren-Client, x-payos-signature, Range, Cache-Control, Pragma, Expires',
     exposedHeaders: 'Content-Range, Accept-Ranges, Content-Length, Content-Disposition',
     credentials: true,
   });

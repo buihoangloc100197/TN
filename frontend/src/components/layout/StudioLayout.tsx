@@ -92,6 +92,14 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
         router.push('/dashboard');
       }
     } else if (!isLoadingAuth && user && user.vai_tro === 'quan_tri_vien') {
+      const onCustomerDomain =
+        typeof window !== 'undefined' &&
+        window.location.hostname.toLowerCase().startsWith('zoren.');
+      if (onCustomerDomain && typeof window !== 'undefined') {
+        clearSession();
+        window.location.replace('https://adzoren.lhutech.click/sign-in');
+        return;
+      }
       const restrictedForAdmin = [
         '/dashboard',
         '/upload',
@@ -100,6 +108,7 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
         '/pricing',
         '/checkout',
         '/billing',
+        '/support',
       ];
       if (restrictedForAdmin.some((p) => pathname === p || pathname.startsWith(p + '/'))) {
         router.replace('/admin/users');

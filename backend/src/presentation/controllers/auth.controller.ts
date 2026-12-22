@@ -10,6 +10,7 @@ import {
   Req,
   UseGuards,
   BadRequestException,
+  ForbiddenException,
   UnauthorizedException,
   HttpCode,
   HttpStatus,
@@ -35,6 +36,93 @@ export class AuthAndUsersController {
     private readonly googleMail: GoogleMailService,
     private readonly googleOAuth: GoogleOAuthService
   ) {}
+
+  private resolvePortalContext(body: any, req: any): 'admin' | 'customer' | 'desktop' | 'unknown' {
+    const rawClientType = String(
+      body?.clientType || req?.headers?.['x-zoren-client'] || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (rawClientType === 'desktop') return 'desktop';
+    if (rawClientType === 'admin') return 'admin';
+    if (rawClientType === 'customer') return 'customer';
+
+    const deviceInfo = String(body?.deviceInfo || '').toLowerCase();
+    if (deviceInfo.includes('zoren studio desktop')) return 'desktop';
+
+    const originHeader = String(req?.headers?.origin || req?.headers?.referer || '').trim();
+    if (originHeader) {
+      try {
+        const host = new URL(originHeader).hostname.toLowerCase();
+        if (host.startsWith('adzoren.')) return 'admin';
+        if (host.startsWith('zoren.')) return 'customer';
+      } catch {
+        // Bỏ qua URL không hợp lệ
+      }
+    }
+    return 'unknown';
+  }
+
+  private async assertPortalRoleAccess(
+    userRecord: any,
+    body: any,
+    req: any,
+    ip: string
+  ): Promise<void> {
+    const role = String(userRecord?.vai_tro || '').trim().toLowerCase();
+    const portal = this.resolvePortalContext(body, req);
+
+    if (role === 'quan_tri_vien' && portal === 'desktop') {
+      await this.spExecutor.writeAuditLog({
+        userId: userRecord?.ma_nguoi_dung,
+        action: 'DANG_NHAP_BI_CHAN_PHAN_QUYEN',
+        target: `username:${userRecord?.ten_dang_nhap || 'admin'}`,
+        ip,
+        userAgent: req?.headers?.['user-agent'],
+        result: 'THAT_BAI',
+        detail: 'Chặn tài khoản Quản trị viên đăng nhập vào ứng dụng xử lý video Desktop',
+      });
+      throw new ForbiddenException({
+        errorCode: 'ADMIN_DESKTOP_FORBIDDEN',
+        message:
+          'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống tại Cổng Quản trị (https://adzoren.lhutech.click), không được phép đăng nhập vào ứng dụng xử lý video ZOREN Studio Desktop.',
+      });
+    }
+
+    if (role === 'quan_tri_vien' && portal === 'customer') {
+      await this.spExecutor.writeAuditLog({
+        userId: userRecord?.ma_nguoi_dung,
+        action: 'DANG_NHAP_BI_CHAN_PHAN_QUYEN',
+        target: `username:${userRecord?.ten_dang_nhap || 'admin'}`,
+        ip,
+        userAgent: req?.headers?.['user-agent'],
+        result: 'THAT_BAI',
+        detail: 'Chặn tài khoản Quản trị viên đăng nhập vào Cổng Khách hàng (zoren)',
+      });
+      throw new ForbiddenException({
+        errorCode: 'ADMIN_CUSTOMER_PORTAL_FORBIDDEN',
+        message:
+          'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không được phép đăng nhập vào cổng Khách hàng. Vui lòng đăng nhập tại Cổng Quản trị (https://adzoren.lhutech.click/sign-in).',
+      });
+    }
+
+    if (role !== 'quan_tri_vien' && portal === 'admin') {
+      await this.spExecutor.writeAuditLog({
+        userId: userRecord?.ma_nguoi_dung,
+        action: 'DANG_NHAP_BI_CHAN_PHAN_QUYEN',
+        target: `username:${userRecord?.ten_dang_nhap || 'user'}`,
+        ip,
+        userAgent: req?.headers?.['user-agent'],
+        result: 'THAT_BAI',
+        detail: 'Chặn tài khoản Khách hàng đăng nhập vào Cổng Quản trị (adzoren)',
+      });
+      throw new ForbiddenException({
+        errorCode: 'CUSTOMER_ADMIN_PORTAL_FORBIDDEN',
+        message:
+          'Cổng adzoren chỉ dành riêng cho Quản trị viên (Admin). Tài khoản khách hàng vui lòng đăng nhập tại https://zoren.lhutech.click/sign-in.',
+      });
+    }
+  }
 
   // Health Check tối giản (không tiết lộ tên CSDL, kiến trúc hay dịch vụ nội bộ ra ngoài)
   @Get('system/health')
@@ -187,6 +275,9 @@ export class AuthAndUsersController {
       });
     }
 
+    // RBAC Nghiêm ngặt: Chặn Admin vào cổng Khách hàng / Desktop App, chặn Khách hàng vào cổng Admin
+    await this.assertPortalRoleAccess(userRecord, body, req, ip);
+
     // Sinh Session Token CSPRNG mới và ghi đè vào CSDL (vô hiệu hóa thiết bị cũ)
     const randomHex = crypto.randomBytes(24).toString('hex');
     const sessionToken = `${userRecord.ma_nguoi_dung}:sess_${randomHex}`;
@@ -239,9 +330,27 @@ export class AuthAndUsersController {
       `EXEC dbo.sp_lay_thong_tin_ho_so_nguoi_dung @ma_nguoi_dung = @0`,
       [req.user.ma_nguoi_dung]
     );
+    const profile = rows?.[0] || null;
+    if (profile) {
+      const portal = this.resolvePortalContext(null, req);
+      if (profile.vai_tro === 'quan_tri_vien' && portal === 'desktop') {
+        throw new ForbiddenException({
+          errorCode: 'ADMIN_DESKTOP_FORBIDDEN',
+          message:
+            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống tại Cổng Quản trị, không được phép sử dụng ứng dụng xử lý video ZOREN Studio Desktop.',
+        });
+      }
+      if (profile.vai_tro === 'quan_tri_vien' && portal === 'customer') {
+        throw new ForbiddenException({
+          errorCode: 'ADMIN_CUSTOMER_PORTAL_FORBIDDEN',
+          message:
+            'Tài khoản Quản trị viên không được phép truy cập cổng Khách hàng. Vui lòng đăng nhập tại https://adzoren.lhutech.click.',
+        });
+      }
+    }
     return {
       success: true,
-      data: rows?.[0] || null,
+      data: profile,
     };
   }
 
@@ -454,6 +563,9 @@ export class AuthAndUsersController {
         message: 'Không tìm thấy tài khoản độc lập tương ứng với Email Google này!',
       });
     }
+
+    // RBAC Nghiêm ngặt: Chặn Admin vào cổng Khách hàng / Desktop App, chặn Khách hàng vào cổng Admin
+    await this.assertPortalRoleAccess(targetUser, body, req, ip);
 
     const randomHex = crypto.randomBytes(24).toString('hex');
     const sessionToken = `${targetUser.ma_nguoi_dung}:sess_${randomHex}`;

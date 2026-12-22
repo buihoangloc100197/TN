@@ -110,6 +110,11 @@ export function middleware(request: NextRequest) {
     if (!allowedOnAdminDomain) {
       return NextResponse.redirect(new URL('/admin/users', request.url));
     }
+  } else if (host.startsWith('zoren.')) {
+    const p = request.nextUrl.pathname;
+    if (p.startsWith('/admin')) {
+      return NextResponse.redirect(new URL(`https://adzoren.lhutech.click${p}`));
+    }
   }
 
   const isDev = process.env.NODE_ENV === 'development';

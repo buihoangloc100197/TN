@@ -44,12 +44,21 @@ export default function SignInPage() {
     try {
       const deviceInfo =
         typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 200) : 'Trình duyệt Web';
+      const hostname =
+        typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+      const isCustomerDomain = hostname.startsWith('zoren.');
+      const clientType = isAdminDomain
+        ? 'admin'
+        : isCustomerDomain
+          ? 'customer'
+          : undefined;
       const res = await apiClient.post(
         '/auth/login',
         {
           username: username.trim(),
           password,
           deviceInfo,
+          clientType,
         },
         { timeout: 15000 }
       );
@@ -68,6 +77,21 @@ export default function SignInPage() {
           }
           setErrorMsg(
             'Cổng adzoren chỉ dành riêng cho Quản trị viên (Admin). Tài khoản khách hàng vui lòng đăng nhập tại https://zoren.lhutech.click/sign-in.'
+          );
+          return;
+        }
+        if (isCustomerDomain && user.vai_tro === 'quan_tri_vien') {
+          try {
+            await apiClient.post(
+              '/auth/logout',
+              {},
+              { headers: { Authorization: `Bearer ${sessionToken}` } }
+            );
+          } catch {
+            // Bỏ qua lỗi mạng khi hủy phiên không hợp lệ
+          }
+          setErrorMsg(
+            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không được phép đăng nhập vào cổng Khách hàng. Vui lòng đăng nhập tại https://adzoren.lhutech.click/sign-in.'
           );
           return;
         }

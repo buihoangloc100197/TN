@@ -104,6 +104,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           user?: ZorenUserProfile;
         };
         if (parsed.token && parsed.user) {
+          if (parsed.user.vai_tro === 'quan_tri_vien') {
+            await get().clearSession();
+            set({ hydrated: true });
+            return;
+          }
           setApiAccessToken(parsed.token);
           const userProjects = loadLocalProjectsForUser(parsed.user);
           const userExportDir = resolveUserExportDir(baseExportDir, parsed.user);
@@ -133,6 +138,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   setSession: async (token, user) => {
+    if (user?.vai_tro === 'quan_tri_vien') {
+      await get().clearSession();
+      throw new Error(
+        'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống tại Cổng Quản trị, không được phép đăng nhập vào ứng dụng xử lý video Desktop.'
+      );
+    }
     setApiAccessToken(token);
     const payload = JSON.stringify({ token, user });
     if (window.zorenDesktop) {

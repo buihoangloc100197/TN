@@ -59,9 +59,16 @@ export const AuthGate: React.FC = () => {
         username: values.identifier.trim(),
         password: values.password,
         deviceInfo: 'ZOREN Studio Desktop (Windows)',
+        clientType: 'desktop',
       });
       const payload = res.data?.data;
       if (res.data?.success && payload?.sessionToken && payload?.user) {
+        if (payload.user.vai_tro === 'quan_tri_vien') {
+          setErrorMsg(
+            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống tại Cổng Quản trị (https://adzoren.lhutech.click), không được phép đăng nhập vào ứng dụng xử lý video ZOREN Studio Desktop.'
+          );
+          return;
+        }
         await setSession(payload.sessionToken, payload.user as ZorenUserProfile);
         message.success(
           `Chào mừng ${payload.user.ho_ten || payload.user.ten_dang_nhap} quay trở lại!`

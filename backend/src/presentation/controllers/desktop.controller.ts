@@ -133,6 +133,19 @@ export class DesktopController {
     return payload;
   }
 
+  private assertCustomerOnlyForDesktop(req: any): void {
+    if (req?.user?.vai_tro === 'quan_tri_vien') {
+      throw new HttpException(
+        {
+          errorCode: 'ADMIN_DESKTOP_FORBIDDEN',
+          message:
+            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống tại Cổng Quản trị (https://adzoren.lhutech.click), không được phép đăng nhập hoặc xử lý video trên ZOREN Studio Desktop.',
+        },
+        HttpStatus.FORBIDDEN
+      );
+    }
+  }
+
   // ============================================================================
   // 1. GOOGLE OAUTH DEEP LINK CHO DESKTOP APP (RFC 8252: System Browser -> zoren://)
   // ============================================================================
@@ -188,6 +201,38 @@ export class DesktopController {
       const deviceInfo = 'ZOREN Studio Desktop (Google OAuth)';
 
       if (existingAccounts && existingAccounts.length > 0) {
+        if (String(existingAccounts[0].vai_tro || '').toLowerCase() === 'quan_tri_vien') {
+          await this.spExecutor.writeAuditLog({
+            userId: existingAccounts[0].ma_nguoi_dung,
+            action: 'DANG_NHAP_BI_CHAN_PHAN_QUYEN',
+            target: `email:${googleProfile.email}`,
+            ip: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'],
+            result: 'THAT_BAI',
+            detail: 'Chặn tài khoản Quản trị viên đăng nhập Google vào ZOREN Studio Desktop',
+          });
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          return res.status(403).send(`<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>Không được phép đăng nhập Desktop</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b0f19; color: #f1f5f9; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+    .card { background: #121827; border: 1px solid #ef4444; border-radius: 16px; padding: 32px; max-width: 480px; text-align: center; }
+    h2 { color: #f87171; }
+    a.btn { display: inline-block; margin-top: 18px; padding: 12px 24px; border-radius: 999px; background: #22d3ee; color: #06101c; font-weight: 700; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Tài khoản Quản trị viên không được phép đăng nhập Desktop</h2>
+    <p>Tài khoản <strong>Quản trị viên (Admin)</strong> chỉ dùng để quản lý hệ thống tại Cổng Quản trị, không có quyền sử dụng ứng dụng xử lý video <strong>ZOREN Studio Desktop</strong>.</p>
+    <a class="btn" href="https://adzoren.lhutech.click/sign-in">Mở Cổng Quản Trị (adzoren)</a>
+  </div>
+</body>
+</html>`);
+        }
         userId = existingAccounts[0].ma_nguoi_dung;
       } else {
         // Tự động tạo đúng 1 tài khoản duy nhất cho Gmail này
@@ -296,6 +341,16 @@ export class DesktopController {
         message: 'Mã xác thực đã hết hạn hoặc đã được sử dụng. Vui lòng đăng nhập Google lại.',
       });
     }
+    if (String((result as any)?.user?.vai_tro || '').toLowerCase() === 'quan_tri_vien') {
+      throw new HttpException(
+        {
+          errorCode: 'ADMIN_DESKTOP_FORBIDDEN',
+          message:
+            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống tại Cổng Quản trị (https://adzoren.lhutech.click), không được phép đăng nhập vào ứng dụng xử lý video ZOREN Studio Desktop.',
+        },
+        HttpStatus.FORBIDDEN
+      );
+    }
     return {
       success: true,
       data: result,
@@ -310,16 +365,7 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async reserveDesktopJob(@Body() body: any, @Req() req: any) {
-    if (req.user?.vai_tro === 'quan_tri_vien') {
-      throw new HttpException(
-        {
-          errorCode: 'ADMIN_MANAGEMENT_ONLY',
-          message:
-            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không có quyền tạo hoặc xử lý video.',
-        },
-        HttpStatus.FORBIDDEN
-      );
-    }
+    this.assertCustomerOnlyForDesktop(req);
     const userId = req.user.ma_nguoi_dung;
     this.securityService.checkRateLimit(`desktop_reserve:${userId}`, 20, 60);
 
@@ -368,6 +414,7 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async processDesktopAudio(@Body() body: any, @Req() req: any) {
+    this.assertCustomerOnlyForDesktop(req);
     const userId = req.user.ma_nguoi_dung;
     const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
 
@@ -417,6 +464,7 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async transcribeDesktopAudio(@Body() body: any, @Req() req: any) {
+    this.assertCustomerOnlyForDesktop(req);
     const userId = req.user.ma_nguoi_dung;
     const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
 
@@ -456,6 +504,7 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async translateDesktopBatch(@Body() body: any, @Req() req: any) {
+    this.assertCustomerOnlyForDesktop(req);
     const userId = req.user.ma_nguoi_dung;
     const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
     this.securityService.checkRateLimit(`desktop_translate:${userId}`, 120, 60);
@@ -568,6 +617,7 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async synthesizeElevenLabsLine(@Body() body: any, @Req() req: any) {
+    this.assertCustomerOnlyForDesktop(req);
     const userId = req.user.ma_nguoi_dung;
     // Bắt buộc có jobToken hợp lệ (đã kiểm tra đủ số dư phút) + rate-limit cao đủ cho video dài 4-6 luồng song song
     this.verifyJobToken(String(body?.jobToken || ''), userId);
@@ -778,6 +828,7 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async commitDesktopJob(@Body() body: any, @Req() req: any) {
+    this.assertCustomerOnlyForDesktop(req);
     const userId = req.user.ma_nguoi_dung;
     const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
 
@@ -892,6 +943,7 @@ export class DesktopController {
   @UseGuards(SingleSessionGuard)
   @HttpCode(HttpStatus.OK)
   async cancelSettleDesktopJob(@Body() body: any, @Req() req: any) {
+    this.assertCustomerOnlyForDesktop(req);
     const userId = req.user.ma_nguoi_dung;
     const job = this.verifyJobToken(String(body?.jobToken || ''), userId);
 

@@ -58,6 +58,12 @@ export const App: React.FC = () => {
           });
           const data = res.data?.data;
           if (res.data?.success && data?.sessionToken && data?.user) {
+            if (data.user.vai_tro === 'quan_tri_vien') {
+              message.error(
+                'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống tại Cổng Quản trị (https://adzoren.lhutech.click), không được phép đăng nhập vào ZOREN Studio Desktop.'
+              );
+              return;
+            }
             await setSession(data.sessionToken, data.user as ZorenUserProfile);
             message.success(
               `Đăng nhập Google thành công! Chào mừng ${data.user.ho_ten || data.user.ten_dang_nhap}.`

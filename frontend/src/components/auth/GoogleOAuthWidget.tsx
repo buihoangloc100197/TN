@@ -221,6 +221,10 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
     try {
       const deviceInfo =
         typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 200) : 'Trình duyệt Web';
+      const hostname =
+        typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+      const onAdminDomain = hostname.startsWith('adzoren.');
+      const onCustomerDomain = hostname.startsWith('zoren.');
 
       const res = await apiClient.post('/auth/google/login', {
         googleToken: verifiedData.googleToken,
@@ -228,13 +232,11 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
         password: requireAccountPassword ? accountPassword : '',
         requirePasswordCheck: requireAccountPassword,
         deviceInfo,
+        clientType: onAdminDomain ? 'admin' : onCustomerDomain ? 'customer' : undefined,
       });
 
       if (res.data?.success && res.data?.data) {
         const { sessionToken, user, redirectTo } = res.data.data;
-        const onAdminDomain =
-          typeof window !== 'undefined' &&
-          window.location.hostname.toLowerCase().startsWith('adzoren.');
         if (onAdminDomain && user.vai_tro !== 'quan_tri_vien') {
           try {
             await apiClient.post(
@@ -247,6 +249,21 @@ export function GoogleOAuthWidget({ mode }: GoogleOAuthWidgetProps) {
           }
           setModalError(
             'Cổng adzoren chỉ dành riêng cho Quản trị viên (Admin). Tài khoản khách hàng vui lòng đăng nhập tại https://zoren.lhutech.click.'
+          );
+          return;
+        }
+        if (onCustomerDomain && user.vai_tro === 'quan_tri_vien') {
+          try {
+            await apiClient.post(
+              '/auth/logout',
+              {},
+              { headers: { Authorization: `Bearer ${sessionToken}` } }
+            );
+          } catch {
+            // Bỏ qua lỗi mạng khi hủy phiên không hợp lệ
+          }
+          setModalError(
+            'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không được phép đăng nhập vào cổng Khách hàng. Vui lòng đăng nhập tại https://adzoren.lhutech.click/sign-in.'
           );
           return;
         }

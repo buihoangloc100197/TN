@@ -31,10 +31,14 @@ export const apiClient = axios.create({
   timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
+    'X-Zoren-Client': 'desktop',
   },
 });
 
 apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  if (config.headers) {
+    config.headers['X-Zoren-Client'] = 'desktop';
+  }
   if (activeToken && config.headers) {
     config.headers.Authorization = `Bearer ${activeToken}`;
   }
@@ -52,7 +56,13 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 apiClient.interceptors.response.use(
   (res) => res,
   (error) => {
-    if (error?.response?.status === 401 && activeToken && onUnauthorizedCallback) {
+    const status = error?.response?.status;
+    const errorCode = error?.response?.data?.errorCode;
+    if (
+      activeToken &&
+      onUnauthorizedCallback &&
+      (status === 401 || (status === 403 && errorCode === 'ADMIN_DESKTOP_FORBIDDEN'))
+    ) {
       const msg =
         error?.response?.data?.message ||
         'Phiên đăng nhập đã hết hạn hoặc tài khoản được đăng nhập ở thiết bị khác.';
