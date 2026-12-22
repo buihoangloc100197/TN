@@ -1,5 +1,6 @@
 import {
   Controller,
+  ForbiddenException,
   Get,
   Post,
   Put,
@@ -20,9 +21,30 @@ import {
 export class SupportAndMonitoringController {
   constructor(private readonly spExecutor: SpExecutorService) {}
 
+  private async assertTicketOwnership(ticketId: string, req: any): Promise<void> {
+    if (req?.user?.vai_tro === 'quan_tri_vien') return;
+    const rows = await this.spExecutor.executeSp(
+      `SELECT TOP 1 ma_nguoi_dung FROM dbo.yeu_cau_ho_tro WHERE ma_ticket = @0`,
+      [ticketId]
+    );
+    const ownerId = rows?.[0]?.ma_nguoi_dung;
+    if (!ownerId || String(ownerId).toLowerCase() !== String(req.user.ma_nguoi_dung).toLowerCase()) {
+      throw new ForbiddenException({
+        errorCode: 'TICKET_ACCESS_DENIED',
+        message: 'Bạn không có quyền truy cập hoặc gửi tin nhắn vào yêu cầu hỗ trợ này.',
+      });
+    }
+  }
+
   // SUPP-UC-01: Khách hàng gửi Ticket hỗ trợ mới (sp_tao_yeu_cau_ho_tro)
   @Post('support/tickets')
   async createTicket(@Body() body: any, @Req() req: any) {
+    if (req?.user?.vai_tro === 'quan_tri_vien') {
+      throw new ForbiddenException({
+        errorCode: 'ADMIN_MANAGEMENT_ONLY',
+        message: 'Tài khoản Quản trị viên chỉ dùng để xử lý yêu cầu hỗ trợ, không tạo ticket khách hàng.',
+      });
+    }
     const { category, priority, subject, description, referenceId } = body || {};
 
     const rows = await this.spExecutor.executeSp(
@@ -107,9 +129,10 @@ export class SupportAndMonitoringController {
     };
   }
 
-  // Lấy tin nhắn hội thoại của một Ticket
+  // Lấy tin nhắn hội thoại của một Ticket (kiểm tra chặt quyền sở hữu chống IDOR)
   @Get('support/tickets/:ticketId/messages')
-  async getTicketMessages(@Param('ticketId') ticketId: string) {
+  async getTicketMessages(@Param('ticketId') ticketId: string, @Req() req: any) {
+    await this.assertTicketOwnership(ticketId, req);
     const rows = await this.spExecutor.executeSp(
       `EXEC dbo.sp_lay_danh_sach_tin_nhan_ticket @ma_ticket = @0`,
       [ticketId]
@@ -120,13 +143,14 @@ export class SupportAndMonitoringController {
     };
   }
 
-  // Gửi tin nhắn phản hồi trong Ticket
+  // Gửi tin nhắn phản hồi trong Ticket (kiểm tra chặt quyền sở hữu chống IDOR)
   @Post('support/tickets/:ticketId/messages')
   async sendTicketMessage(
     @Param('ticketId') ticketId: string,
     @Body() body: any,
     @Req() req: any
   ) {
+    await this.assertTicketOwnership(ticketId, req);
     await this.spExecutor.executeSp(
       `EXEC dbo.sp_gui_tin_nhan_phan_hoi_ho_tro
         @ma_ticket = @0,

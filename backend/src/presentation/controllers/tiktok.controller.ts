@@ -109,7 +109,9 @@ export class TiktokController {
       .createHmac('sha256', this.getSigningSecret())
       .update(encoded)
       .digest('base64url');
-    if (sig !== expected) return null;
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expected, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
     try {
       const payload = JSON.parse(
         Buffer.from(encoded, 'base64url').toString('utf8')

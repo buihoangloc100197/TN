@@ -151,10 +151,37 @@ export class VideosController {
     @Body() body: any,
     @Req() req: any
   ) {
+    if (req.user?.vai_tro === 'quan_tri_vien') {
+      throw new ForbiddenException({
+        errorCode: 'ADMIN_MANAGEMENT_ONLY',
+        message: 'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không có quyền tải lên hoặc xử lý video.',
+      });
+    }
     const { storageKey, durationSeconds, browserCanPlay } = body || {};
     if (!storageKey || String(storageKey).startsWith('/videos/')) {
       throw new BadRequestException({
         message: 'Thiếu tệp video thực tế tải lên từ thiết bị của bạn.',
+      });
+    }
+
+    // Chống IDOR: Xác nhận videoId và storageKey đều thuộc đúng chủ sở hữu đang đăng nhập
+    const ownerRows = await this.spExecutor.executeSp(
+      `SELECT TOP 1 ma_nguoi_dung FROM dbo.du_an_video WHERE ma_video = @0`,
+      [videoId]
+    );
+    const ownerId = ownerRows?.[0]?.ma_nguoi_dung;
+    if (!ownerId || String(ownerId).toLowerCase() !== String(req.user.ma_nguoi_dung).toLowerCase()) {
+      throw new ForbiddenException({
+        errorCode: 'VIDEO_ACCESS_DENIED',
+        message: 'Bạn không có quyền xác nhận tải lên cho dự án video này.',
+      });
+    }
+    const cleanKey = this.mediaStorage.sanitizeStorageKey(String(storageKey));
+    const expectedPrefix = `raw-videos/${req.user.ma_nguoi_dung}/`;
+    if (!cleanKey.startsWith(expectedPrefix)) {
+      throw new ForbiddenException({
+        errorCode: 'STORAGE_KEY_FORBIDDEN',
+        message: 'Khóa lưu trữ tệp không thuộc sở hữu tài khoản của bạn.',
       });
     }
 
@@ -235,6 +262,12 @@ export class VideosController {
     @Body() body: any,
     @Req() req: any
   ) {
+    if (req.user?.vai_tro === 'quan_tri_vien') {
+      throw new ForbiddenException({
+        errorCode: 'ADMIN_MANAGEMENT_ONLY',
+        message: 'Tài khoản Quản trị viên chỉ dùng để quản lý hệ thống, không có quyền tạo hoặc xử lý video.',
+      });
+    }
     const idempotencyKey = req.headers['idempotency-key'] as string | undefined;
     const cached = this.securityService.getIdempotentResponse(idempotencyKey);
     if (cached) {

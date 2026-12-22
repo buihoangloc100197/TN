@@ -44,7 +44,9 @@ export class GoogleOAuthService {
       .createHmac('sha256', this.getSigningSecret())
       .update(payload)
       .digest('base64url');
-    if (sig !== expected) return false;
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expected, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return false;
     try {
       const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
       return Boolean(decoded.exp && Date.now() <= decoded.exp);
@@ -217,7 +219,9 @@ export class GoogleOAuthService {
       .update(base64Data)
       .digest('base64url');
 
-    if (signature !== expectedSig) {
+    const sigBuf = Buffer.from(signature, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       throw new UnauthorizedException({
         message: 'Chữ ký phiên Google không hợp lệ!',
       });

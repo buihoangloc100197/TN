@@ -68,7 +68,7 @@ async function bootstrap() {
     const reqPath = String(req.path || '');
     // Kiểm tra chặt UUID cho các đường dẫn chứa ID tài nguyên (chống IDOR / SQLi qua path param)
     const idMatch = reqPath.match(
-      /^\/api\/v1\/(?:videos|admin\/users|admin\/videos)\/([^/]+)(?:\/|$)/
+      /^\/api\/v1\/(?:videos|admin\/users|admin\/videos|support\/tickets)\/([^/]+)(?:\/|$)/
     );
     if (
       idMatch &&

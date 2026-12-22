@@ -64,7 +64,6 @@ export class ProgressGateway {
   broadcastProgress(payload: PipelineProgressPayload) {
     if (!this.server) return;
     this.server.to(`video:${payload.videoId}`).emit('PIPELINE_PROGRESS_UPDATE', payload);
-    this.server.emit('PIPELINE_PROGRESS_UPDATE', payload);
   }
 
   broadcastPaymentUpdate(payload: PaymentRealtimePayload) {
