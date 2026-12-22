@@ -283,9 +283,15 @@ export function StudioLayout({ children, requireAdmin = false }: StudioLayoutPro
               </p>
               <NavItem
                 href="/profile"
-                label="Hồ sơ & Bảo mật"
+                label="Hồ sơ quản trị"
                 icon={UserCog}
-                active={isNavActive('/profile', ['/profile', '/settings/security'])}
+                active={isNavActive('/profile')}
+              />
+              <NavItem
+                href="/settings/security"
+                label="Đổi mật khẩu"
+                icon={ShieldCheck}
+                active={isNavActive('/settings/security')}
               />
             </div>
           </>

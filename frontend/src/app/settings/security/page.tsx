@@ -82,18 +82,22 @@ export default function SecuritySettingsPage() {
                 <span>Đổi mật khẩu</span>
               </Button>
             </Link>
-            <Link href="/billing/history">
-              <Button variant="outline" size="sm" className="rounded-full h-9 px-4 bg-white/[0.03] border-white/[0.09]">
-                <History className="w-4 h-4 text-amber-400" />
-                <span>Giao dịch</span>
-              </Button>
-            </Link>
-            <Link href="/support">
-              <Button variant="outline" size="sm" className="rounded-full h-9 px-4 bg-white/[0.03] border-white/[0.09]">
-                <LifeBuoy className="w-4 h-4 text-emerald-400" />
-                <span>Hỗ trợ</span>
-              </Button>
-            </Link>
+            {user?.vai_tro !== 'quan_tri_vien' && (
+              <>
+                <Link href="/billing/history">
+                  <Button variant="outline" size="sm" className="rounded-full h-9 px-4 bg-white/[0.03] border-white/[0.09]">
+                    <History className="w-4 h-4 text-amber-400" />
+                    <span>Giao dịch</span>
+                  </Button>
+                </Link>
+                <Link href="/support">
+                  <Button variant="outline" size="sm" className="rounded-full h-9 px-4 bg-white/[0.03] border-white/[0.09]">
+                    <LifeBuoy className="w-4 h-4 text-emerald-400" />
+                    <span>Hỗ trợ</span>
+                  </Button>
+                </Link>
+              </>
+            )}
           </div>
         </div>
 

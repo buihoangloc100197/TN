@@ -106,6 +106,8 @@ export function middleware(request: NextRequest) {
       p === '/sign-in' ||
       p === '/forgot-password' ||
       p === '/verify-otp' ||
+      p === '/profile' ||
+      p === '/settings/security' ||
       p.startsWith('/admin');
     if (!allowedOnAdminDomain) {
       return NextResponse.redirect(new URL('/admin/users', request.url));
