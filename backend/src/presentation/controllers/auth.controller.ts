@@ -11,6 +11,7 @@ import {
   UseGuards,
   BadRequestException,
   ForbiddenException,
+  ServiceUnavailableException,
   UnauthorizedException,
   HttpCode,
   HttpStatus,
@@ -749,7 +750,8 @@ export class AuthAndUsersController {
 
     const cleanEmail = String(email).trim();
     const cleanUsername = username ? String(username).trim() : null;
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    // Sinh mã OTP 6 chữ số bằng CSPRNG (crypto.randomInt) chống đoán trước
+    const otpCode = String(crypto.randomInt(100000, 1000000));
 
     const rows = await this.spExecutor.executeSp(
       `EXEC dbo.sp_tao_ma_otp_khoi_phuc
@@ -765,18 +767,23 @@ export class AuthAndUsersController {
     const status = Number(resRow?.trang_thai ?? 0);
 
     // Trường hợp Email có 2 tài khoản độc lập và cần người dùng chọn rõ Username
+    // Không tiết lộ vai_tro, so_phut_con_lai hay ma_nguoi_dung cho yêu cầu chưa xác thực
     if (status === 2) {
       const accounts = await this.spExecutor.executeSp(
         `EXEC dbo.sp_lay_tai_khoan_theo_email @email = @0`,
         [cleanEmail]
       );
+      const safeAccounts = (accounts || []).map((acc: any) => ({
+        ten_dang_nhap: acc.ten_dang_nhap,
+        ho_ten: acc.ho_ten,
+      }));
       return {
         success: false,
         requireAccountSelection: true,
         message: resRow.thong_diep,
         data: {
           email: cleanEmail,
-          accounts: accounts || [],
+          accounts: safeAccounts,
         },
       };
     }
@@ -802,6 +809,23 @@ export class AuthAndUsersController {
       otpCode,
     });
 
+    if (!mailResult.sent) {
+      await this.spExecutor.writeAuditLog({
+        userId: resRow.ma_nguoi_dung || null,
+        action: 'GUI_EMAIL_OTP_THAT_BAI',
+        target: `username:${targetUsername} (${cleanEmail})`,
+        ip,
+        userAgent: req.headers['user-agent'],
+        result: 'THAT_BAI',
+        detail: `Không thể gửi email OTP qua SMTP (từ chối trả mã OTP ra API để đảm bảo bảo mật): ${mailResult.error || 'SMTP_UNAVAILABLE'}`,
+      });
+      throw new ServiceUnavailableException({
+        errorCode: 'OTP_DELIVERY_FAILED',
+        message:
+          'Hệ thống gửi Email OTP đang tạm gián đoạn. Vui lòng thử lại sau ít phút hoặc liên hệ quản trị viên.',
+      });
+    }
+
     await this.spExecutor.writeAuditLog({
       userId: resRow.ma_nguoi_dung || null,
       action: 'TAO_MA_OTP_GOOGLE_SSMS',
@@ -809,22 +833,16 @@ export class AuthAndUsersController {
       ip,
       userAgent: req.headers['user-agent'],
       result: 'THANH_CONG',
-      detail: mailResult.sent
-        ? `Đã lưu OTP trên SSMS & gửi qua Google Gmail SMTP tới ${cleanEmail}`
-        : `Đã lưu OTP trên SSMS cho @${targetUsername} (Chưa cấu hình SMTP hoặc đang ở chế độ kiểm thử)`,
+      detail: `Đã lưu OTP trên SSMS & gửi qua Google Gmail SMTP tới ${cleanEmail}`,
     });
 
     return {
       success: true,
-      message: mailResult.sent
-        ? `Đã gửi mã OTP 6 chữ số qua Google Gmail tới ${cleanEmail} cho tài khoản @${targetUsername} (hiệu lực 5 phút).`
-        : `Đã tạo mã OTP trên SSMS SQL Server cho tài khoản @${targetUsername} (hiệu lực 5 phút).`,
+      message: `Đã gửi mã OTP 6 chữ số qua Google Gmail tới ${cleanEmail} cho tài khoản @${targetUsername} (hiệu lực 5 phút).`,
       data: {
         email: cleanEmail,
         username: targetUsername,
-        smtpSent: mailResult.sent,
-        smtpError: mailResult.error,
-        otpPreview: mailResult.sent ? undefined : otpCode,
+        smtpSent: true,
       },
     };
   }

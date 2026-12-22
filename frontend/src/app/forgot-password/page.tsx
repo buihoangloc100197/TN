@@ -103,7 +103,6 @@ export default function ForgotPasswordPage() {
         const data = res.data?.data || {};
         const targetUser = data.username || username.trim();
         setOtpResult({
-          otpPreview: data.otpPreview,
           smtpSent: Boolean(data.smtpSent),
           targetUsername: targetUser,
           message: res.data.message,
@@ -113,7 +112,6 @@ export default function ForgotPasswordPage() {
           const params = new URLSearchParams();
           params.set('email', email.trim());
           if (targetUser) params.set('username', targetUser);
-          if (data.otpPreview) params.set('otp', data.otpPreview);
           router.push(`/verify-otp?${params.toString()}`);
         }, 1500);
       }
